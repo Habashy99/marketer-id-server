@@ -1,3 +1,4 @@
+
 import { sql, retailPoolPromise } from "../config/db.js";
 import {
   uploadCoordinatorPhotos,
@@ -48,12 +49,12 @@ async function getRetailNames(coordinators) {
     });
 
     const result = await request.query(`
-            SELECT
-                supplierno AS id,
-                LTRIM(RTRIM(a_name)) AS a_name
-            FROM dbo.sys_supplier
-            WHERE supplierno IN (${parameters.join(",")});
-        `);
+      SELECT
+        supplierno AS id,
+        LTRIM(RTRIM(a_name)) AS a_name
+      FROM dbo.sys_supplier
+      WHERE supplierno IN (${parameters.join(",")});
+    `);
 
     for (const item of result.recordset) {
       supplierMap.set(Number(item.id), item.a_name);
@@ -70,12 +71,12 @@ async function getRetailNames(coordinators) {
     });
 
     const result = await request.query(`
-            SELECT
-                branch AS id,
-                LTRIM(RTRIM(a_name)) AS a_name
-            FROM dbo.sys_branch
-            WHERE branch IN (${parameters.join(",")});
-        `);
+      SELECT
+        branch AS id,
+        LTRIM(RTRIM(a_name)) AS a_name
+      FROM dbo.sys_branch
+      WHERE branch IN (${parameters.join(",")});
+    `);
 
     for (const item of result.recordset) {
       branchMap.set(Number(item.id), item.a_name);
@@ -83,13 +84,22 @@ async function getRetailNames(coordinators) {
   }
 
   return coordinators.map((coordinator) => {
-    const supplierId = Number(coordinator.company_name);
+    const supplierValue = coordinator.company_name;
+    const supplierId =
+      supplierValue === null ||
+      supplierValue === undefined ||
+      String(supplierValue).trim() === ""
+        ? null
+        : Number(supplierValue);
+
     const branchId = Number(coordinator.branch);
 
     return {
       ...coordinator,
       supplier_name:
-        supplierMap.get(supplierId) ?? coordinator.company_name ?? null,
+        supplierId === null
+          ? null
+          : supplierMap.get(supplierId) ?? supplierValue,
       branch_name: branchMap.get(branchId) ?? coordinator.branch ?? null,
     };
   });
@@ -118,7 +128,11 @@ function isValidDate(value) {
 }
 
 function normalizeOptionalInteger(value) {
-  if (value === undefined || value === null || String(value).trim() === "") {
+  if (
+    value === undefined ||
+    value === null ||
+    String(value).trim() === ""
+  ) {
     return null;
   }
 
@@ -132,12 +146,13 @@ async function validateAdvertisingCompany(pool, advertisingCompanyId) {
 
   const result = await pool
     .request()
-    .input("advertisingCompanyId", sql.Int, advertisingCompanyId).query(`
-            SELECT id
-            FROM dbo.advertising_companies
-            WHERE id = @advertisingCompanyId
-              AND isdeleted = 0;
-        `);
+    .input("advertisingCompanyId", sql.Int, advertisingCompanyId)
+    .query(`
+      SELECT id
+      FROM dbo.advertising_companies
+      WHERE id = @advertisingCompanyId
+        AND isdeleted = 0;
+    `);
 
   return result.recordset.length > 0;
 }
@@ -151,382 +166,361 @@ const CoordinatorController = {
   /* GET ALL COORDINATORS                                                   */
   /* ---------------------------------------------------------------------- */
 
+  getAllCoordinators: async (req, res) => {
+    try {
+      const {
+        job,
+        filter,
+        code,
+        supplierId,
+        branchId,
+        advertisingCompanyId,
+        search,
+        supplierSearch,
+        branchSearch,
+      } = req.query;
 
+      const requestedPage = Number(req.query.page ?? 1);
+      const limit = Number(req.query.limit ?? 50);
+      const allowedLimits = [25, 50, 100];
 
-getAllCoordinators: async (req, res) => {
-  try {
-    const {
-      job,
-      filter,
-      code,
-      supplierId,
-      branchId,
-      advertisingCompanyId,
-      search,
-      supplierSearch,
-      branchSearch,
-    } = req.query;
-
-    // Pagination settings
-    const requestedPage = Number(req.query.page ?? 1);
-    const limit = Number(req.query.limit ?? 50);
-    const allowedLimits = [25, 50, 100];
-
-    if (
-      !/^\d+$/.test(String(req.query.page ?? "1")) ||
-      !Number.isSafeInteger(requestedPage) ||
-      requestedPage < 1 ||
-      requestedPage > 2147483647
-    ) {
-      return res.status(400).json({
-        message: "Invalid page number",
-      });
-    }
-
-    if (
-      !/^\d+$/.test(String(req.query.limit ?? "50")) ||
-      !allowedLimits.includes(limit)
-    ) {
-      return res.status(400).json({
-        message: "Invalid page limit. Allowed values: 25, 50, 100",
-      });
-    }
-
-    const conditions = [];
-
-    // Build the same filters for both COUNT and paginated queries.
-    const bindFilters = (request) => {
-      if (code !== undefined && code !== "") {
-        if (!isValidPositiveInteger(code)) {
-          throw Object.assign(new Error("Invalid coordinator code"), {
-            status: 400,
-          });
-        }
-
-        request.input("code", sql.Int, Number(code));
-        conditions.push("c.code = @code");
-      }
-
-      if (typeof job === "string" && job.trim()) {
-        request.input("job", sql.NVarChar(255), job.trim());
-        conditions.push("LTRIM(RTRIM(c.job)) = @job");
-      }
-
-      if (filter === "expired") {
-        conditions.push(`
-          (
-            LTRIM(RTRIM(c.states)) = N'غير مفعل'
-            OR c.health_certificate_expiry_date < CAST(GETDATE() AS DATE)
-          )
-        `);
-      }
-
-      if (supplierId !== undefined && supplierId !== "") {
-        if (!isValidPositiveInteger(supplierId)) {
-          throw Object.assign(new Error("Invalid supplier ID"), {
-            status: 400,
-          });
-        }
-
-        request.input(
-          "supplierId",
-          sql.NVarChar(255),
-          String(Number(supplierId)),
-        );
-
-        conditions.push("c.company_name = @supplierId");
-      }
-
-      if (branchId !== undefined && branchId !== "") {
-        if (!isValidPositiveInteger(branchId)) {
-          throw Object.assign(new Error("Invalid branch ID"), {
-            status: 400,
-          });
-        }
-
-        request.input(
-          "branchId",
-          sql.NVarChar(255),
-          String(Number(branchId)),
-        );
-
-        conditions.push("c.branch = @branchId");
+      if (
+        !/^\d+$/.test(String(req.query.page ?? "1")) ||
+        !Number.isSafeInteger(requestedPage) ||
+        requestedPage < 1 ||
+        requestedPage > 2147483647
+      ) {
+        return res.status(400).json({
+          message: "Invalid page number",
+        });
       }
 
       if (
-        advertisingCompanyId !== undefined &&
-        advertisingCompanyId !== ""
+        !/^\d+$/.test(String(req.query.limit ?? "50")) ||
+        !allowedLimits.includes(limit)
       ) {
-        if (!isValidPositiveInteger(advertisingCompanyId)) {
-          throw Object.assign(
-            new Error("Invalid advertising company ID"),
-            { status: 400 },
+        return res.status(400).json({
+          message: "Invalid page limit. Allowed values: 25, 50, 100",
+        });
+      }
+
+      const conditions = [];
+
+      const bindFilters = (request) => {
+        if (code !== undefined && code !== "") {
+          if (!isValidPositiveInteger(code)) {
+            throw Object.assign(new Error("Invalid coordinator code"), {
+              status: 400,
+            });
+          }
+
+          request.input("code", sql.Int, Number(code));
+          conditions.push("c.code = @code");
+        }
+
+        if (typeof job === "string" && job.trim()) {
+          request.input("job", sql.NVarChar(255), job.trim());
+          conditions.push("LTRIM(RTRIM(c.job)) = @job");
+        }
+
+        if (filter === "expired") {
+          conditions.push(`
+            (
+              LTRIM(RTRIM(c.states)) = N'غير مفعل'
+              OR c.health_certificate_expiry_date < CAST(GETDATE() AS DATE)
+            )
+          `);
+        }
+
+        if (supplierId !== undefined && supplierId !== "") {
+          if (!isValidPositiveInteger(supplierId)) {
+            throw Object.assign(new Error("Invalid supplier ID"), {
+              status: 400,
+            });
+          }
+
+          request.input(
+            "supplierId",
+            sql.NVarChar(255),
+            String(Number(supplierId)),
+          );
+
+          conditions.push("c.company_name = @supplierId");
+        }
+
+        if (branchId !== undefined && branchId !== "") {
+          if (!isValidPositiveInteger(branchId)) {
+            throw Object.assign(new Error("Invalid branch ID"), {
+              status: 400,
+            });
+          }
+
+          request.input(
+            "branchId",
+            sql.NVarChar(255),
+            String(Number(branchId)),
+          );
+
+          conditions.push("c.branch = @branchId");
+        }
+
+        if (
+          advertisingCompanyId !== undefined &&
+          advertisingCompanyId !== ""
+        ) {
+          if (!isValidPositiveInteger(advertisingCompanyId)) {
+            throw Object.assign(
+              new Error("Invalid advertising company ID"),
+              { status: 400 },
+            );
+          }
+
+          request.input(
+            "advertisingCompanyId",
+            sql.Int,
+            Number(advertisingCompanyId),
+          );
+
+          conditions.push(
+            "c.advertising_company_id = @advertisingCompanyId",
           );
         }
 
-        request.input(
-          "advertisingCompanyId",
-          sql.Int,
-          Number(advertisingCompanyId),
-        );
+        if (typeof search === "string" && search.trim()) {
+          request.input(
+            "search",
+            sql.NVarChar(500),
+            `%${search.trim()}%`,
+          );
 
-        conditions.push(
-          "c.advertising_company_id = @advertisingCompanyId",
-        );
-      }
-
-      // General search across coordinator and related names.
-      if (typeof search === "string" && search.trim()) {
-        request.input(
-          "search",
-          sql.NVarChar(500),
-          `%${search.trim()}%`,
-        );
-
-        conditions.push(`
-          (
-            CONVERT(NVARCHAR(50), c.code) LIKE @search
-            OR c.name LIKE @search
-            OR c.job LIKE @search
-            OR c.mobile LIKE @search
-            OR c.company_name LIKE @search
-            OR c.governorate LIKE @search
-            OR c.national_id_number LIKE @search
-            OR c.branch LIKE @search
-
-            OR EXISTS (
-              SELECT 1
-              FROM dbo.sys_supplier AS s
-              WHERE CONVERT(NVARCHAR(50), s.supplierno) =
-                    LTRIM(RTRIM(c.company_name))
-                AND s.a_name LIKE @search
-            )
-
-            OR EXISTS (
-              SELECT 1
-              FROM dbo.sys_branch AS b
-              WHERE CONVERT(NVARCHAR(50), b.branch) =
-                    LTRIM(RTRIM(c.branch))
-                AND b.a_name LIKE @search
-            )
-
-            OR EXISTS (
-              SELECT 1
-              FROM dbo.advertising_companies AS ac_search
-              WHERE ac_search.id = c.advertising_company_id
-                AND ac_search.isdeleted = 0
-                AND ac_search.name LIKE @search
-            )
-          )
-        `);
-      }
-
-      // Supplier name filter.
-      if (
-        typeof supplierSearch === "string" &&
-        supplierSearch.trim()
-      ) {
-        request.input(
-          "supplierSearch",
-          sql.NVarChar(500),
-          `%${supplierSearch.trim()}%`,
-        );
-
-        conditions.push(`
-          (
-            c.company_name LIKE @supplierSearch
-
-            OR EXISTS (
-              SELECT 1
-              FROM dbo.sys_supplier AS s
-              WHERE CONVERT(NVARCHAR(50), s.supplierno) =
-                    LTRIM(RTRIM(c.company_name))
-                AND s.a_name LIKE @supplierSearch
-            )
-          )
-        `);
-      }
-
-      // Branch name filter.
-      if (
-        typeof branchSearch === "string" &&
-        branchSearch.trim()
-      ) {
-        request.input(
-          "branchSearch",
-          sql.NVarChar(500),
-          `%${branchSearch.trim()}%`,
-        );
-
-        conditions.push(`
-          (
-            c.branch LIKE @branchSearch
-
-            OR EXISTS (
-              SELECT 1
-              FROM dbo.sys_branch AS b
-              WHERE CONVERT(NVARCHAR(50), b.branch) =
-                    LTRIM(RTRIM(c.branch))
-                AND b.a_name LIKE @branchSearch
-            )
-          )
-        `);
-      }
-    };
-
-    const pool = await retailPoolPromise;
-
-    if (!pool) {
-      throw new Error("Retail database unavailable");
-    }
-
-    // ---------------------------------------------------------------
-    // 1. Get total number of unique coordinators.
-    // No exception join here, so coordinators are not counted twice.
-    // ---------------------------------------------------------------
-
-    const countRequest = pool.request();
-
-    bindFilters(countRequest);
-
-    const whereClause = conditions.length
-      ? `WHERE ${conditions.join(" AND ")}`
-      : "";
-
-    const countResult = await countRequest.query(`
-      SELECT COUNT_BIG(1) AS totalRecords
-      FROM dbo.coordinator AS c
-      ${whereClause};
-    `);
-
-    const totalRecords = Number(
-      countResult.recordset[0]?.totalRecords ?? 0,
-    );
-
-    const totalPages = Math.ceil(totalRecords / limit);
-
-    // Keep the requested page inside the available range.
-    const currentPage =
-      totalPages === 0
-        ? 1
-        : Math.min(requestedPage, totalPages);
-
-    const offset = (currentPage - 1) * limit;
-
-    // ---------------------------------------------------------------
-    // 2. Get one page of coordinator IDs first.
-    // Then join exceptions and other details for those coordinators.
-    // ---------------------------------------------------------------
-
-    const dataRequest = pool.request();
-
-    bindFilters(dataRequest);
-
-    dataRequest.input("offset", sql.BigInt, offset);
-    dataRequest.input("limit", sql.Int, limit);
-
-    const result = await dataRequest.query(`
-      ;WITH PagedCoordinators AS (
-        SELECT c.id
-        FROM dbo.coordinator AS c
-        ${whereClause}
-        ORDER BY c.id
-        OFFSET @offset ROWS
-        FETCH NEXT @limit ROWS ONLY
-      )
-
-      SELECT
-        c.*,
-        ac.name AS joined_advertising_company_name,
-        security_notes.security_notes,
-        e.exception_id,
-        e.exception_name,
-        e.exception_start_date,
-        e.exception_end_date
-
-      FROM PagedCoordinators AS p
-
-      INNER JOIN dbo.coordinator AS c
-        ON c.id = p.id
-
-      LEFT JOIN dbo.advertising_companies AS ac
-        ON ac.id = c.advertising_company_id
-        AND ac.isdeleted = 0
-
-      OUTER APPLY (
-        SELECT
-          STUFF(
+          conditions.push(`
             (
-              SELECT
-                N' | ' + note_list.note
+              CONVERT(NVARCHAR(50), c.code) LIKE @search
+              OR c.name LIKE @search
+              OR c.job LIKE @search
+              OR c.mobile LIKE @search
+              OR c.company_name LIKE @search
+              OR c.governorate LIKE @search
+              OR c.national_id_number LIKE @search
+              OR c.branch LIKE @search
 
-              FROM (
-                SELECT DISTINCT
-                  LTRIM(RTRIM(sp.notes)) AS note
+              OR EXISTS (
+                SELECT 1
+                FROM dbo.sys_supplier AS s
+                WHERE CONVERT(NVARCHAR(50), s.supplierno) =
+                      LTRIM(RTRIM(c.company_name))
+                  AND s.a_name LIKE @search
+              )
 
-                FROM dbo.security_persons AS sp
+              OR EXISTS (
+                SELECT 1
+                FROM dbo.sys_branch AS b
+                WHERE CONVERT(NVARCHAR(50), b.branch) =
+                      LTRIM(RTRIM(c.branch))
+                  AND b.a_name LIKE @search
+              )
 
-                WHERE LTRIM(RTRIM(sp.national_id_number)) =
-                      LTRIM(RTRIM(c.national_id_number))
+              OR EXISTS (
+                SELECT 1
+                FROM dbo.advertising_companies AS ac_search
+                WHERE ac_search.id = c.advertising_company_id
+                  AND ac_search.isdeleted = 0
+                  AND ac_search.name LIKE @search
+              )
+            )
+          `);
+        }
 
-                  AND NULLIF(LTRIM(RTRIM(sp.notes)), N'') IS NOT NULL
-              ) AS note_list
+        if (
+          typeof supplierSearch === "string" &&
+          supplierSearch.trim()
+        ) {
+          request.input(
+            "supplierSearch",
+            sql.NVarChar(500),
+            `%${supplierSearch.trim()}%`,
+          );
 
-              FOR XML PATH(''), TYPE
-            ).value('.', 'NVARCHAR(MAX)'),
-            1,
-            3,
-            N''
-          ) AS security_notes
-      ) AS security_notes
+          conditions.push(`
+            (
+              c.company_name LIKE @supplierSearch
 
-      LEFT JOIN dbo.[exception] AS e
-        ON e.coordinator_id = c.id
-        AND e.isdeleted = 0
+              OR EXISTS (
+                SELECT 1
+                FROM dbo.sys_supplier AS s
+                WHERE CONVERT(NVARCHAR(50), s.supplierno) =
+                      LTRIM(RTRIM(c.company_name))
+                  AND s.a_name LIKE @supplierSearch
+              )
+            )
+          `);
+        }
 
-      ORDER BY c.id, e.exception_id;
-    `);
+        if (
+          typeof branchSearch === "string" &&
+          branchSearch.trim()
+        ) {
+          request.input(
+            "branchSearch",
+            sql.NVarChar(500),
+            `%${branchSearch.trim()}%`,
+          );
 
-    // Resolve supplier and branch names.
-    const coordinators = await getRetailNames(result.recordset);
+          conditions.push(`
+            (
+              c.branch LIKE @branchSearch
 
-    const finalCoordinators = coordinators.map((item) => {
-      const {
-        joined_advertising_company_name,
-        ...coordinator
-      } = item;
-
-      return {
-        ...coordinator,
-        advertising_company_name:
-          joined_advertising_company_name ?? null,
-        security_notes: coordinator.security_notes ?? null,
+              OR EXISTS (
+                SELECT 1
+                FROM dbo.sys_branch AS b
+                WHERE CONVERT(NVARCHAR(50), b.branch) =
+                      LTRIM(RTRIM(c.branch))
+                  AND b.a_name LIKE @branchSearch
+              )
+            )
+          `);
+        }
       };
-    });
 
-    return res.status(200).json({
-      message: "Get coordinators successful",
-      coordinators: finalCoordinators,
-      pagination: {
-        currentPage,
-        limit,
-        totalRecords,
-        totalPages,
-        hasPreviousPage: currentPage > 1,
-        hasNextPage: currentPage < totalPages,
-      },
-    });
-  } catch (error) {
-    console.error("Get all coordinators error:", error);
+      const pool = await retailPoolPromise;
 
-    return res.status(error.status || 500).json({
-      message: "Get coordinators failed",
-      error: error.message,
-    });
-  }
-},
+      if (!pool) {
+        throw new Error("Retail database unavailable");
+      }
 
+      const countRequest = pool.request();
 
+      bindFilters(countRequest);
+
+      const whereClause = conditions.length
+        ? `WHERE ${conditions.join(" AND ")}`
+        : "";
+
+      const countResult = await countRequest.query(`
+        SELECT COUNT_BIG(1) AS totalRecords
+        FROM dbo.coordinator AS c
+        ${whereClause};
+      `);
+
+      const totalRecords = Number(
+        countResult.recordset[0]?.totalRecords ?? 0,
+      );
+
+      const totalPages = Math.ceil(totalRecords / limit);
+
+      const currentPage =
+        totalPages === 0
+          ? 1
+          : Math.min(requestedPage, totalPages);
+
+      const offset = (currentPage - 1) * limit;
+
+      const dataRequest = pool.request();
+
+      bindFilters(dataRequest);
+
+      dataRequest.input("offset", sql.BigInt, offset);
+      dataRequest.input("limit", sql.Int, limit);
+
+      const result = await dataRequest.query(`
+        ;WITH PagedCoordinators AS (
+          SELECT c.id
+          FROM dbo.coordinator AS c
+          ${whereClause}
+          ORDER BY c.id
+          OFFSET @offset ROWS
+          FETCH NEXT @limit ROWS ONLY
+        )
+
+        SELECT
+          c.*,
+          ac.name AS joined_advertising_company_name,
+          security_notes.security_notes,
+          e.exception_id,
+          e.exception_name,
+          e.exception_start_date,
+          e.exception_end_date
+
+        FROM PagedCoordinators AS p
+
+        INNER JOIN dbo.coordinator AS c
+          ON c.id = p.id
+
+        LEFT JOIN dbo.advertising_companies AS ac
+          ON ac.id = c.advertising_company_id
+          AND ac.isdeleted = 0
+
+        OUTER APPLY (
+          SELECT
+            STUFF(
+              (
+                SELECT
+                  N' | ' + note_list.note
+
+                FROM (
+                  SELECT DISTINCT
+                    LTRIM(RTRIM(sp.notes)) AS note
+
+                  FROM dbo.security_persons AS sp
+
+                  WHERE LTRIM(RTRIM(sp.national_id_number)) =
+                        LTRIM(RTRIM(c.national_id_number))
+
+                    AND NULLIF(LTRIM(RTRIM(sp.notes)), N'') IS NOT NULL
+                ) AS note_list
+
+                FOR XML PATH(''), TYPE
+              ).value('.', 'NVARCHAR(MAX)'),
+              1,
+              3,
+              N''
+            ) AS security_notes
+        ) AS security_notes
+
+        LEFT JOIN dbo.[exception] AS e
+          ON e.coordinator_id = c.id
+          AND e.isdeleted = 0
+
+        ORDER BY c.id, e.exception_id;
+      `);
+
+      const coordinators = await getRetailNames(result.recordset);
+
+      const finalCoordinators = coordinators.map((item) => {
+        const {
+          joined_advertising_company_name,
+          ...coordinator
+        } = item;
+
+        return {
+          ...coordinator,
+          advertising_company_name:
+            joined_advertising_company_name ?? null,
+          security_notes: coordinator.security_notes ?? null,
+        };
+      });
+
+      return res.status(200).json({
+        message: "Get coordinators successful",
+        coordinators: finalCoordinators,
+        pagination: {
+          currentPage,
+          limit,
+          totalRecords,
+          totalPages,
+          hasPreviousPage: currentPage > 1,
+          hasNextPage: currentPage < totalPages,
+        },
+      });
+    } catch (error) {
+      console.error("Get all coordinators error:", error);
+
+      return res.status(error.status || 500).json({
+        message: "Get coordinators failed",
+        error: error.message,
+      });
+    }
+  },
 
   /* ---------------------------------------------------------------------- */
   /* GET COORDINATOR SECURITY DETAILS                                       */
@@ -548,10 +542,10 @@ getAllCoordinators: async (req, res) => {
         throw new Error("Retail database unavailable");
       }
 
-      // Get the coordinator's national ID.
       const coordinatorResult = await pool
         .request()
-        .input("id", sql.Int, Number(id)).query(`
+        .input("id", sql.Int, Number(id))
+        .query(`
           SELECT
             id,
             name,
@@ -567,7 +561,9 @@ getAllCoordinators: async (req, res) => {
       }
 
       const coordinator = coordinatorResult.recordset[0];
-      const nationalId = String(coordinator.national_id_number ?? "").trim();
+      const nationalId = String(
+        coordinator.national_id_number ?? "",
+      ).trim();
 
       if (!nationalId) {
         return res.status(200).json({
@@ -579,10 +575,10 @@ getAllCoordinators: async (req, res) => {
         });
       }
 
-      // Find all security records matching this national ID.
       const personsResult = await pool
         .request()
-        .input("nationalId", sql.NVarChar(50), nationalId).query(`
+        .input("nationalId", sql.NVarChar(50), nationalId)
+        .query(`
           SELECT
             id,
             name,
@@ -613,16 +609,30 @@ getAllCoordinators: async (req, res) => {
         });
       }
 
-      // Build parameterized ID list for the related records.
       const personIds = [
         ...new Set(
           securityPersons
             .map((person) => Number(person.id))
             .filter(
-              (personId) => Number.isSafeInteger(personId) && personId > 0,
+              (personId) =>
+                Number.isSafeInteger(personId) && personId > 0,
             ),
         ),
       ];
+
+      if (!personIds.length) {
+        return res.status(200).json({
+          message: "No related security records found",
+          securityDetails: {
+            nationalIdNumber: nationalId,
+            securityPersons: securityPersons.map((person) => ({
+              ...person,
+              incidents: [],
+              statusHistory: [],
+            })),
+          },
+        });
+      }
 
       const relatedRequest = pool.request();
 
@@ -634,7 +644,6 @@ getAllCoordinators: async (req, res) => {
 
       const idsSql = idParameters.join(", ");
 
-      // Get all incidents for the matching security records.
       const incidentsResult = await relatedRequest.query(`
         SELECT
           id,
@@ -649,7 +658,6 @@ getAllCoordinators: async (req, res) => {
         ORDER BY incident_date DESC, id DESC;
       `);
 
-      // Get all security status changes, including block reasons.
       const historyResult = await relatedRequest.query(`
         SELECT
           id,
@@ -701,7 +709,10 @@ getAllCoordinators: async (req, res) => {
         },
       });
     } catch (error) {
-      console.error("Get coordinator security details error:", error);
+      console.error(
+        "Get coordinator security details error:",
+        error,
+      );
 
       return res.status(500).json({
         message: "Failed to retrieve coordinator security details",
@@ -726,21 +737,28 @@ getAllCoordinators: async (req, res) => {
 
       const pool = await retailPoolPromise;
 
-      const result = await pool.request().input("id", sql.Int, id).query(`
-                    SELECT
-                        c.*,
-                        e.exception_id,
-                        e.coordinator_id,
-                        e.exception_name,
-                        e.exception_start_date,
-                        e.exception_end_date,
-                        e.isdeleted
-                    FROM dbo.coordinator AS c
-                    LEFT JOIN dbo.[exception] AS e
-                        ON e.coordinator_id = c.id
-                        AND e.isdeleted = 0
-                    WHERE c.id = @id;
-                `);
+      if (!pool) {
+        throw new Error("Retail database unavailable");
+      }
+
+      const result = await pool
+        .request()
+        .input("id", sql.Int, id)
+        .query(`
+          SELECT
+            c.*,
+            e.exception_id,
+            e.coordinator_id,
+            e.exception_name,
+            e.exception_start_date,
+            e.exception_end_date,
+            e.isdeleted
+          FROM dbo.coordinator AS c
+          LEFT JOIN dbo.[exception] AS e
+            ON e.coordinator_id = c.id
+            AND e.isdeleted = 0
+          WHERE c.id = @id;
+        `);
 
       if (!result.recordset.length) {
         return res.status(404).json({
@@ -794,26 +812,30 @@ getAllCoordinators: async (req, res) => {
         states,
       } = req.body;
 
-      const supplierId = String(company_name ?? "").trim();
+      // Supplier is optional. Empty value becomes NULL.
+      const supplierId = normalizeOptionalInteger(company_name);
+
       const branchId = String(branch ?? "").trim();
 
+      // Advertising company is also optional.
       const advertisingCompanyId = normalizeOptionalInteger(
         advertising_company_id,
       );
 
+      // Required fields: code, name, branch, created_by.
+      // Supplier and advertising company are optional.
       if (
         !isValidPositiveInteger(code) ||
         typeof name !== "string" ||
         !name.trim() ||
-        !/^\d+$/.test(supplierId) ||
-        !isValidPositiveInteger(supplierId) ||
-        !/^\d+$/.test(branchId) ||
+        (supplierId !== null &&
+          !isValidPositiveInteger(supplierId)) ||
         !isValidPositiveInteger(branchId) ||
         !isValidPositiveInteger(created_by)
       ) {
         return res.status(400).json({
           message:
-            "Valid code, name, supplier ID, branch ID, and created_by are required",
+            "Valid code, name, branch ID, and created_by are required. Supplier ID is optional.",
         });
       }
 
@@ -862,10 +884,16 @@ getAllCoordinators: async (req, res) => {
 
       const pool = await retailPoolPromise;
 
-      const advertisingCompanyIsValid = await validateAdvertisingCompany(
-        pool,
-        advertisingCompanyId,
-      );
+      if (!pool) {
+        throw new Error("Retail database unavailable");
+      }
+
+      // Validate advertising company only when supplied.
+      const advertisingCompanyIsValid =
+        await validateAdvertisingCompany(
+          pool,
+          advertisingCompanyId,
+        );
 
       if (!advertisingCompanyIsValid) {
         return res.status(400).json({
@@ -875,11 +903,12 @@ getAllCoordinators: async (req, res) => {
 
       const existingCoordinator = await pool
         .request()
-        .input("code", sql.Int, Number(code)).query(`
-                    SELECT id
-                    FROM dbo.coordinator
-                    WHERE code = @code;
-                `);
+        .input("code", sql.Int, Number(code))
+        .query(`
+          SELECT id
+          FROM dbo.coordinator
+          WHERE code = @code;
+        `);
 
       if (existingCoordinator.recordset.length) {
         return res.status(409).json({
@@ -887,7 +916,6 @@ getAllCoordinators: async (req, res) => {
         });
       }
 
-      // Security status is retrieved from the security database.
       const securitySituation =
         await getSecuritySituationByNationalId(national_id_number);
 
@@ -896,9 +924,17 @@ getAllCoordinators: async (req, res) => {
         .input("code", sql.Int, Number(code))
         .input("name", sql.NVarChar(255), name.trim())
         .input("job", sql.NVarChar(255), job || null)
-        .input("companyName", sql.NVarChar(255), supplierId)
+        .input(
+          "companyName",
+          sql.NVarChar(255),
+          supplierId === null ? null : String(supplierId),
+        )
         .input("branch", sql.NVarChar(255), branchId)
-        .input("advertisingCompanyId", sql.Int, advertisingCompanyId)
+        .input(
+          "advertisingCompanyId",
+          sql.Int,
+          advertisingCompanyId,
+        )
         .input(
           "emailDiscount",
           sql.NVarChar(100),
@@ -922,11 +958,19 @@ getAllCoordinators: async (req, res) => {
         .input("mobile", sql.NVarChar(30), mobile || null)
         .input("governorate", sql.NVarChar(100), governorate || null)
         .input("notes", sql.NVarChar(sql.MAX), notes || null)
-        .input("idIssuanceDate", sql.Date, id_issuance_date || null)
+        .input(
+          "idIssuanceDate",
+          sql.Date,
+          id_issuance_date || null,
+        )
         .input("idExpiryDate", sql.Date, id_expiry_date || null)
         .input("createdBy", sql.Int, Number(created_by))
         .input("address", sql.NVarChar(500), address || null)
-        .input("supervisorName", sql.NVarChar(255), supervisor_name || null)
+        .input(
+          "supervisorName",
+          sql.NVarChar(255),
+          supervisor_name || null,
+        )
         .input(
           "numberOfPrintCopies",
           sql.Int,
@@ -936,68 +980,73 @@ getAllCoordinators: async (req, res) => {
             ? null
             : Number(number_of_print_copies),
         )
-        .input("securitySituation", sql.NVarChar(100), securitySituation)
-        .input("state", sql.NVarChar(100), states || null).query(`
-                    INSERT INTO dbo.coordinator (
-                        code,
-                        name,
-                        job,
-                        company_name,
-                        branch,
-                        advertising_company_id,
-                        email_discount,
-                        health_certificate_issuance_date,
-                        health_certificate_expiry_date,
-                        national_id_number,
-                        mobile,
-                        governorate,
-                        notes,
-                        id_issuance_date,
-                        id_expiry_date,
-                        created_by,
-                        address,
-                        supervisor_name,
-                        number_of_print_copies,
-                        security_Situation,
-                        profile_picture,
-                        national_id_picture,
-                        health_certificate_picture,
-                        company_authorization_picture,
-                        social_insurance_picture,
-                        supervisor_national_id_picture,
-                        states
-                    )
-                    OUTPUT INSERTED.id
-                    VALUES (
-                        @code,
-                        @name,
-                        @job,
-                        @companyName,
-                        @branch,
-                        @advertisingCompanyId,
-                        @emailDiscount,
-                        @healthCertificateIssuanceDate,
-                        @healthCertificateExpiryDate,
-                        @nationalIdNumber,
-                        @mobile,
-                        @governorate,
-                        @notes,
-                        @idIssuanceDate,
-                        @idExpiryDate,
-                        @createdBy,
-                        @address,
-                        @supervisorName,
-                        @numberOfPrintCopies,
-                        @securitySituation,
-                        NULL,
-                        NULL,
-                        NULL,
-                        NULL,
-                        NULL,
-                        NULL,
-                        @state
-                    );
-                `);
+        .input(
+          "securitySituation",
+          sql.NVarChar(100),
+          securitySituation,
+        )
+        .input("state", sql.NVarChar(100), states || null)
+        .query(`
+          INSERT INTO dbo.coordinator (
+            code,
+            name,
+            job,
+            company_name,
+            branch,
+            advertising_company_id,
+            email_discount,
+            health_certificate_issuance_date,
+            health_certificate_expiry_date,
+            national_id_number,
+            mobile,
+            governorate,
+            notes,
+            id_issuance_date,
+            id_expiry_date,
+            created_by,
+            address,
+            supervisor_name,
+            number_of_print_copies,
+            security_Situation,
+            profile_picture,
+            national_id_picture,
+            health_certificate_picture,
+            company_authorization_picture,
+            social_insurance_picture,
+            supervisor_national_id_picture,
+            states
+          )
+          OUTPUT INSERTED.id
+          VALUES (
+            @code,
+            @name,
+            @job,
+            @companyName,
+            @branch,
+            @advertisingCompanyId,
+            @emailDiscount,
+            @healthCertificateIssuanceDate,
+            @healthCertificateExpiryDate,
+            @nationalIdNumber,
+            @mobile,
+            @governorate,
+            @notes,
+            @idIssuanceDate,
+            @idExpiryDate,
+            @createdBy,
+            @address,
+            @supervisorName,
+            @numberOfPrintCopies,
+            @securitySituation,
+            NULL,
+            NULL,
+            NULL,
+            NULL,
+            NULL,
+            NULL,
+            @state
+          );
+        `);
 
       coordinatorId = result.recordset[0].id;
 
@@ -1015,7 +1064,11 @@ getAllCoordinators: async (req, res) => {
 
         const setClauses = photoEntries.map(
           ([columnName, photoPath], index) => {
-            if (!Object.values(COORDINATOR_PHOTO_FIELDS).includes(columnName)) {
+            if (
+              !Object.values(COORDINATOR_PHOTO_FIELDS).includes(
+                columnName,
+              )
+            ) {
               throw new Error(
                 `Invalid coordinator photo column: ${columnName}`,
               );
@@ -1032,24 +1085,25 @@ getAllCoordinators: async (req, res) => {
         );
 
         await updateRequest.query(`
-                    UPDATE dbo.coordinator
-                    SET ${setClauses.join(", ")}
-                    WHERE id = @id;
-                `);
+          UPDATE dbo.coordinator
+          SET ${setClauses.join(", ")}
+          WHERE id = @id;
+        `);
       }
 
       const coordinatorResult = await pool
         .request()
-        .input("id", sql.Int, coordinatorId).query(`
-                    SELECT
-                        c.*,
-                        ac.name AS advertising_company_name
-                    FROM dbo.coordinator AS c
-                    LEFT JOIN dbo.advertising_companies AS ac
-                        ON ac.id = c.advertising_company_id
-                        AND ac.isdeleted = 0
-                    WHERE c.id = @id;
-                `);
+        .input("id", sql.Int, coordinatorId)
+        .query(`
+          SELECT
+            c.*,
+            ac.name AS advertising_company_name
+          FROM dbo.coordinator AS c
+          LEFT JOIN dbo.advertising_companies AS ac
+            ON ac.id = c.advertising_company_id
+            AND ac.isdeleted = 0
+          WHERE c.id = @id;
+        `);
 
       return res.status(201).json({
         message: "Coordinator created successfully",
@@ -1062,10 +1116,13 @@ getAllCoordinators: async (req, res) => {
         try {
           const pool = await retailPoolPromise;
 
-          await pool.request().input("id", sql.Int, coordinatorId).query(`
-                            DELETE FROM dbo.coordinator
-                            WHERE id = @id;
-                        `);
+          await pool
+            .request()
+            .input("id", sql.Int, coordinatorId)
+            .query(`
+              DELETE FROM dbo.coordinator
+              WHERE id = @id;
+            `);
         } catch (deleteError) {
           console.error(
             "Failed to delete coordinator after creation error:",
@@ -1115,7 +1172,6 @@ getAllCoordinators: async (req, res) => {
 
       const coordinatorId = Number(id);
 
-      // Support snake_case and camelCase from the frontend.
       const aliases = {
         advertising_company_id: "advertisingCompanyId",
         advertisingCompanyId: "advertisingCompanyId",
@@ -1129,11 +1185,15 @@ getAllCoordinators: async (req, res) => {
         email_discount: "emailDiscount",
         emailDiscount: "emailDiscount",
 
-        health_certificate_issuance_date: "healthCertificateIssuanceDate",
-        healthCertificateIssuanceDate: "healthCertificateIssuanceDate",
+        health_certificate_issuance_date:
+          "healthCertificateIssuanceDate",
+        healthCertificateIssuanceDate:
+          "healthCertificateIssuanceDate",
 
-        health_certificate_expiry_date: "healthCertificateExpiryDate",
-        healthCertificateExpiryDate: "healthCertificateExpiryDate",
+        health_certificate_expiry_date:
+          "healthCertificateExpiryDate",
+        healthCertificateExpiryDate:
+          "healthCertificateExpiryDate",
 
         id_issuance_date: "idIssuanceDate",
         idIssuanceDate: "idIssuanceDate",
@@ -1243,8 +1303,6 @@ getAllCoordinators: async (req, res) => {
         },
       };
 
-      // Security status is managed automatically.
-      // It must never be editable through this endpoint.
       const invalidFields = Object.keys(fields).filter(
         (key) => !Object.hasOwn(columnMap, key),
       );
@@ -1260,7 +1318,9 @@ getAllCoordinators: async (req, res) => {
 
       for (const [key, value] of Object.entries(fields)) {
         normalizedFields[key] =
-          typeof value === "string" && value.trim() === "" ? null : value;
+          typeof value === "string" && value.trim() === ""
+            ? null
+            : value;
       }
 
       const dateFields = [
@@ -1273,7 +1333,9 @@ getAllCoordinators: async (req, res) => {
       for (const [key, value] of Object.entries(normalizedFields)) {
         if (
           key === "name" &&
-          (value === null || typeof value !== "string" || !value.trim())
+          (value === null ||
+            typeof value !== "string" ||
+            !value.trim())
         ) {
           return res.status(400).json({
             message: "Name cannot be empty",
@@ -1286,13 +1348,25 @@ getAllCoordinators: async (req, res) => {
           });
         }
 
+        // Supplier and branch validation.
+        // Supplier may be NULL, branch may not.
         if (key === "companyName" || key === "branch") {
-          if (value !== null && !isValidPositiveInteger(value)) {
+          if (
+            key === "branch" &&
+            (value === null || !isValidPositiveInteger(value))
+          ) {
             return res.status(400).json({
-              message:
-                key === "companyName"
-                  ? "A valid supplier ID is required"
-                  : "A valid branch ID is required",
+              message: "A valid branch ID is required",
+            });
+          }
+
+          if (
+            key === "companyName" &&
+            value !== null &&
+            !isValidPositiveInteger(value)
+          ) {
+            return res.status(400).json({
+              message: "A valid supplier ID is required when supplied",
             });
           }
 
@@ -1302,7 +1376,10 @@ getAllCoordinators: async (req, res) => {
         }
 
         if (key === "advertisingCompanyId") {
-          if (value !== null && !isValidPositiveInteger(value)) {
+          if (
+            value !== null &&
+            !isValidPositiveInteger(value)
+          ) {
             return res.status(400).json({
               message: "A valid advertising company ID is required",
             });
@@ -1349,11 +1426,12 @@ getAllCoordinators: async (req, res) => {
 
       const existingResult = await pool
         .request()
-        .input("id", sql.Int, coordinatorId).query(`
-        SELECT *
-        FROM dbo.coordinator
-        WHERE id = @id;
-      `);
+        .input("id", sql.Int, coordinatorId)
+        .query(`
+          SELECT *
+          FROM dbo.coordinator
+          WHERE id = @id;
+        `);
 
       if (!existingResult.recordset.length) {
         return res.status(404).json({
@@ -1363,16 +1441,15 @@ getAllCoordinators: async (req, res) => {
 
       const existing = existingResult.recordset[0];
 
-      // Validate advertising company if supplied.
-      // Null is allowed to remove the selected advertising company.
       if (
         Object.hasOwn(normalizedFields, "advertisingCompanyId") &&
         normalizedFields.advertisingCompanyId !== null
       ) {
-        const advertisingCompanyIsValid = await validateAdvertisingCompany(
-          pool,
-          normalizedFields.advertisingCompanyId,
-        );
+        const advertisingCompanyIsValid =
+          await validateAdvertisingCompany(
+            pool,
+            normalizedFields.advertisingCompanyId,
+          );
 
         if (!advertisingCompanyIsValid) {
           return res.status(400).json({
@@ -1387,7 +1464,6 @@ getAllCoordinators: async (req, res) => {
         oldPhotoPaths[column] = existing[column];
       }
 
-      // Detect actual changes only.
       const changedEntries = Object.entries(normalizedFields).filter(
         ([key, value]) => {
           const column = columnMap[key].column;
@@ -1402,15 +1478,21 @@ getAllCoordinators: async (req, res) => {
 
             newValue = newValue ?? null;
           } else if (
-            ["code", "numberOfPrintCopies", "advertisingCompanyId"].includes(
-              key,
-            )
+            [
+              "code",
+              "numberOfPrintCopies",
+              "advertisingCompanyId",
+            ].includes(key)
           ) {
-            oldValue = oldValue == null ? null : Number(oldValue);
-            newValue = newValue == null ? null : Number(newValue);
+            oldValue =
+              oldValue == null ? null : Number(oldValue);
+            newValue =
+              newValue == null ? null : Number(newValue);
           } else {
-            oldValue = oldValue == null ? null : String(oldValue);
-            newValue = newValue == null ? null : String(newValue);
+            oldValue =
+              oldValue == null ? null : String(oldValue);
+            newValue =
+              newValue == null ? null : String(newValue);
 
             if (key === "name" && newValue !== null) {
               newValue = newValue.trim();
@@ -1421,19 +1503,21 @@ getAllCoordinators: async (req, res) => {
         },
       );
 
-      // Check duplicate coordinator code.
-      const codeEntry = changedEntries.find(([key]) => key === "code");
+      const codeEntry = changedEntries.find(
+        ([key]) => key === "code",
+      );
 
       if (codeEntry) {
         const duplicate = await pool
           .request()
           .input("code", sql.Int, Number(codeEntry[1]))
-          .input("id", sql.Int, coordinatorId).query(`
-          SELECT id
-          FROM dbo.coordinator
-          WHERE code = @code
-            AND id <> @id;
-        `);
+          .input("id", sql.Int, coordinatorId)
+          .query(`
+            SELECT id
+            FROM dbo.coordinator
+            WHERE code = @code
+              AND id <> @id;
+          `);
 
         if (duplicate.recordset.length) {
           return res.status(409).json({
@@ -1442,7 +1526,6 @@ getAllCoordinators: async (req, res) => {
         }
       }
 
-      // Refresh security status ONLY when the national ID changes.
       const nationalIdChanged = changedEntries.some(
         ([key]) => key === "nationalIdNumber",
       );
@@ -1450,12 +1533,12 @@ getAllCoordinators: async (req, res) => {
       let securitySituation = null;
 
       if (nationalIdChanged) {
-        securitySituation = await getSecuritySituationByNationalId(
-          normalizedFields.nationalIdNumber,
-        );
+        securitySituation =
+          await getSecuritySituationByNationalId(
+            normalizedFields.nationalIdNumber,
+          );
       }
 
-      // Upload photos.
       uploadedPhotoPaths = await uploadCoordinatorPhotos(
         coordinatorId,
         req.files ?? {},
@@ -1465,17 +1548,25 @@ getAllCoordinators: async (req, res) => {
         Object.values(COORDINATOR_PHOTO_FIELDS),
       );
 
-      for (const [column, path] of Object.entries(uploadedPhotoPaths)) {
+      for (const [column, path] of Object.entries(
+        uploadedPhotoPaths,
+      )) {
         if (!allowedPhotoColumns.has(column)) {
-          throw new Error(`Unexpected photo database column: ${column}`);
+          throw new Error(
+            `Unexpected photo database column: ${column}`,
+          );
         }
 
         if (typeof path !== "string" || !path.trim()) {
-          throw new Error(`Invalid uploaded path for ${column}`);
+          throw new Error(
+            `Invalid uploaded path for ${column}`,
+          );
         }
       }
 
-      const request = pool.request().input("id", sql.Int, coordinatorId);
+      const request = pool
+        .request()
+        .input("id", sql.Int, coordinatorId);
 
       const setClauses = [];
 
@@ -1490,9 +1581,11 @@ getAllCoordinators: async (req, res) => {
         }
 
         if (
-          ["code", "numberOfPrintCopies", "advertisingCompanyId"].includes(
-            key,
-          ) &&
+          [
+            "code",
+            "numberOfPrintCopies",
+            "advertisingCompanyId",
+          ].includes(key) &&
           value !== null
         ) {
           parsedValue = Number(value);
@@ -1503,7 +1596,6 @@ getAllCoordinators: async (req, res) => {
         setClauses.push(`[${column}] = @${parameter}`);
       }
 
-      // Automatic security status update.
       if (nationalIdChanged) {
         request.input(
           "securitySituationFromSecurity",
@@ -1516,11 +1608,16 @@ getAllCoordinators: async (req, res) => {
         );
       }
 
-      // Add uploaded photo columns.
-      for (const [column, path] of Object.entries(uploadedPhotoPaths)) {
+      for (const [column, path] of Object.entries(
+        uploadedPhotoPaths,
+      )) {
         const parameter = `photo_${column}`;
 
-        request.input(parameter, sql.NVarChar(sql.MAX), path);
+        request.input(
+          parameter,
+          sql.NVarChar(sql.MAX),
+          path,
+        );
 
         setClauses.push(`[${column}] = @${parameter}`);
       }
@@ -1533,20 +1630,21 @@ getAllCoordinators: async (req, res) => {
       }
 
       const result = await request.query(`
-      UPDATE dbo.coordinator
-      SET ${setClauses.join(", ")}
-      OUTPUT INSERTED.*
-      WHERE id = @id;
-    `);
+        UPDATE dbo.coordinator
+        SET ${setClauses.join(", ")}
+        OUTPUT INSERTED.*
+        WHERE id = @id;
+      `);
 
       const updatedCoordinator = result.recordset[0];
 
       databaseUpdateSucceeded = true;
 
-      // Delete old photos only after the database update succeeds.
       const deletionFailures = [];
 
-      for (const [column, newPath] of Object.entries(uploadedPhotoPaths)) {
+      for (const [column, newPath] of Object.entries(
+        uploadedPhotoPaths,
+      )) {
         const oldPath = oldPhotoPaths[column];
 
         if (!oldPath || oldPath === newPath) {
@@ -1587,9 +1685,10 @@ getAllCoordinators: async (req, res) => {
     } catch (error) {
       console.error("Update coordinator error:", error);
 
-      // Clean up newly uploaded files if the database update failed.
       if (!databaseUpdateSucceeded) {
-        for (const newPath of Object.values(uploadedPhotoPaths)) {
+        for (const newPath of Object.values(
+          uploadedPhotoPaths,
+        )) {
           try {
             await deleteCoordinatorImage(newPath);
           } catch (cleanupError) {
@@ -1610,7 +1709,9 @@ getAllCoordinators: async (req, res) => {
 
       return res.status(error.status || 500).json({
         message:
-          error.status === 404 ? error.message : "Failed to update coordinator",
+          error.status === 404
+            ? error.message
+            : "Failed to update coordinator",
         ...(error.status !== 404 && {
           error: error.message,
         }),
@@ -1634,29 +1735,35 @@ getAllCoordinators: async (req, res) => {
 
       const pool = await retailPoolPromise;
 
-      const result = await pool.request().input("code", sql.Int, Number(code))
+      if (!pool) {
+        throw new Error("Retail database unavailable");
+      }
+
+      const result = await pool
+        .request()
+        .input("code", sql.Int, Number(code))
         .query(`
-                    SELECT
-                        c.code,
-                        c.name,
-                        c.company_name,
-                        c.advertising_company_id,
-                        ac.name AS advertising_company_name,
-                        c.job,
-                        c.national_id_number,
-                        c.id_expiry_date,
-                        c.profile_picture,
-                        c.national_id_picture,
-                        c.health_certificate_picture,
-                        c.company_authorization_picture,
-                        c.social_insurance_picture,
-                        c.supervisor_national_id_picture
-                    FROM dbo.coordinator AS c
-                    LEFT JOIN dbo.advertising_companies AS ac
-                        ON ac.id = c.advertising_company_id
-                        AND ac.isdeleted = 0
-                    WHERE c.code = @code;
-                `);
+          SELECT
+            c.code,
+            c.name,
+            c.company_name,
+            c.advertising_company_id,
+            ac.name AS advertising_company_name,
+            c.job,
+            c.national_id_number,
+            c.id_expiry_date,
+            c.profile_picture,
+            c.national_id_picture,
+            c.health_certificate_picture,
+            c.company_authorization_picture,
+            c.social_insurance_picture,
+            c.supervisor_national_id_picture
+          FROM dbo.coordinator AS c
+          LEFT JOIN dbo.advertising_companies AS ac
+            ON ac.id = c.advertising_company_id
+            AND ac.isdeleted = 0
+          WHERE c.code = @code;
+        `);
 
       if (!result.recordset.length) {
         return res.status(404).json({
@@ -1669,8 +1776,10 @@ getAllCoordinators: async (req, res) => {
       console.log("Coordinator retrieved:", {
         code: coordinator.code,
         profile_picture: coordinator.profile_picture,
-        advertising_company_id: coordinator.advertising_company_id,
-        advertising_company_name: coordinator.advertising_company_name,
+        advertising_company_id:
+          coordinator.advertising_company_id,
+        advertising_company_name:
+          coordinator.advertising_company_name,
         photoFields: Object.fromEntries(
           Object.entries(coordinator).filter(([key]) =>
             /picture|photo/i.test(key),

@@ -7,7 +7,10 @@ import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
 import cookieParser from "cookie-parser";
 
-import { retailPoolPromise } from "./config/db.js";
+import {
+    retailPoolPromise,
+    securityPoolPromise,
+} from "./config/db.js";
 import { testNextcloudConnection } from "./controllers/imageController.js";
 
 import usersRoutes from "./routes/user.js";
@@ -29,6 +32,7 @@ import externalSecurityRoutes from "./routes/externalSecurityRoutes.js";
 import dailyExchangeRoutes from "./routes/dailyExchange.js";
 import supplierFactorsRoutes from "./routes/supplierFactors.js";
 import manufacturingCostRoutes from "./routes/manufacturingCostRoutes.js";
+import sellingPricesRoutes from "./routes/sellingPricesRoutes.js";
 /* -------------------------------------------------------------------------- */
 /* Environment                                                                */
 /* -------------------------------------------------------------------------- */
@@ -130,6 +134,7 @@ app.use("/recuritment", recuritmentRoutes);
 app.use("/daily-exchange", dailyExchangeRoutes);
 app.use("/supplier-factors", supplierFactorsRoutes);
 app.use("/manufacturing-cost", manufacturingCostRoutes);
+app.use("/selling-prices", sellingPricesRoutes);
 /* -------------------------------------------------------------------------- */
 /* React Frontend                                                             */
 /* -------------------------------------------------------------------------- */
@@ -169,6 +174,7 @@ if (frontendDistPath) {
             "/daily-exchange",
             "/supplier-factors",
             "/manufacturing-cost",
+            "/selling-prices",
         ];
 
         app.get("/{*path}", (req, res, next) => {
@@ -218,7 +224,10 @@ testNextcloudConnection()
 
 async function startServer() {
     try {
-        await retailPoolPromise;
+        await Promise.all([
+            retailPoolPromise,
+            securityPoolPromise,
+        ]);
 
         console.log("Connected to SQL Server successfully!");
 

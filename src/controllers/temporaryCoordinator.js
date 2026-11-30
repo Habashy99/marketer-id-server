@@ -1,5 +1,5 @@
-import { sql, retailPoolPromise } from "../config/db.js";
 
+import { sql, retailPoolPromise } from "../config/db.js";
 import { getSecuritySituationByNationalId } from "../helper/getSecuritySituationByNationalId.js";
 
 /* -------------------------------------------------------------------------- */
@@ -7,43 +7,62 @@ import { getSecuritySituationByNationalId } from "../helper/getSecuritySituation
 /* -------------------------------------------------------------------------- */
 
 async function getRetailNames(coordinators) {
-  if (!coordinators.length) return [];
+    if (!coordinators.length) return [];
 
-  const retailPool = await retailPoolPromise;
+    const retailPool = await retailPoolPromise;
 
-  if (!retailPool) {
-    throw new Error("Retail database unavailable.");
-  }
+    if (!retailPool) {
+        throw new Error("Retail database unavailable.");
+    }
 
-  const supplierIds = [
-    ...new Set(
-      coordinators
-        .map((item) => Number(item.mother_company))
-        .filter((id) => Number.isSafeInteger(id) && id > 0),
-    ),
-  ];
+    const supplierIds = [
+        ...new Set(
+            coordinators
+                .map((item) => {
+                    if (
+                        item.mother_company === null ||
+                        item.mother_company === undefined ||
+                        String(item.mother_company).trim() === ""
+                    ) {
+                        return null;
+                    }
 
-  const branchIds = [
-    ...new Set(
-      coordinators
-        .map((item) => Number(item.branch))
-        .filter((id) => Number.isSafeInteger(id) && id > 0),
-    ),
-  ];
+                    return Number(item.mother_company);
+                })
+                .filter(
+                    (id) =>
+                        id !== null &&
+                        Number.isSafeInteger(id) &&
+                        id > 0
+                )
+        ),
+    ];
 
-  const supplierMap = new Map();
-  const branchMap = new Map();
+    const branchIds = [
+        ...new Set(
+            coordinators
+                .map((item) => Number(item.branch))
+                .filter(
+                    (id) =>
+                        Number.isSafeInteger(id) &&
+                        id > 0
+                )
+        ),
+    ];
 
-  if (supplierIds.length) {
-    const request = retailPool.request();
+    const supplierMap = new Map();
+    const branchMap = new Map();
 
-    const params = supplierIds.map((id, index) => {
-      const key = `supplier${index}`;
-      request.input(key, sql.Int, id);
-      return `@${key}`;
-    });
+    if (supplierIds.length) {
+        const request = retailPool.request();
 
-    const result = await request.query(`
+        const params = supplierIds.map((id, index) => {
+            const key = `supplier${index}`;
+            request.input(key, sql.Int, id);
+            return `@${key}`;
+        });
+
+        const result = await request.query(`
             SELECT
                 supplierno AS id,
                 LTRIM(RTRIM(a_name)) AS name
@@ -51,21 +70,21 @@ async function getRetailNames(coordinators) {
             WHERE supplierno IN (${params.join(",")});
         `);
 
-    for (const item of result.recordset) {
-      supplierMap.set(String(item.id), item.name);
+        for (const item of result.recordset) {
+            supplierMap.set(String(item.id), item.name);
+        }
     }
-  }
 
-  if (branchIds.length) {
-    const request = retailPool.request();
+    if (branchIds.length) {
+        const request = retailPool.request();
 
-    const params = branchIds.map((id, index) => {
-      const key = `branch${index}`;
-      request.input(key, sql.Int, id);
-      return `@${key}`;
-    });
+        const params = branchIds.map((id, index) => {
+            const key = `branch${index}`;
+            request.input(key, sql.Int, id);
+            return `@${key}`;
+        });
 
-    const result = await request.query(`
+        const result = await request.query(`
             SELECT
                 branch AS id,
                 LTRIM(RTRIM(a_name)) AS name
@@ -73,51 +92,147 @@ async function getRetailNames(coordinators) {
             WHERE branch IN (${params.join(",")});
         `);
 
-    for (const item of result.recordset) {
-      branchMap.set(String(item.id), item.name);
+        for (const item of result.recordset) {
+            branchMap.set(String(item.id), item.name);
+        }
     }
-  }
 
-  return coordinators.map((item) => ({
-    ...item,
-    mother_company_name:
-      supplierMap.get(String(item.mother_company)) ??
-      item.mother_company ??
-      "-",
-    branch_name: branchMap.get(String(item.branch)) ?? item.branch ?? "-",
-  }));
+    return coordinators.map((item) => {
+        const motherCompany =
+            item.mother_company === null ||
+            item.mother_company === undefined ||
+            String(item.mother_company).trim() === ""
+                ? null
+                : String(item.mother_company).trim();
+
+        return {
+            ...item,
+
+            mother_company_name:
+                motherCompany === null
+                    ? "-"
+                    : supplierMap.get(motherCompany) ?? motherCompany,
+
+            advertising_company:
+                item.advertising_company ?? "-",
+
+            advertising_company_name:
+                item.advertising_company_name ?? "-",
+
+            branch_name:
+                branchMap.get(String(item.branch)) ??
+                item.branch ??
+                "-",
+        };
+    });
 }
 
 function isValidId(value) {
-  return (
-    /^\d+$/.test(String(value ?? "").trim()) &&
-    Number.isSafeInteger(Number(value)) &&
-    Number(value) > 0 &&
-    Number(value) <= 2147483647
-  );
+    return (
+        /^\d+$/.test(String(value ?? "").trim()) &&
+        Number.isSafeInteger(Number(value)) &&
+        Number(value) > 0 &&
+        Number(value) <= 2147483647
+    );
+}
+
+function normalizeDate(value) {
+    if (value === null || value === undefined || value === "") {
+        return null;
+    }
+
+    if (value instanceof Date) {
+        if (Number.isNaN(value.getTime())) return null;
+
+        return value.toISOString().slice(0, 10);
+    }
+
+    const input = String(value).trim();
+
+    // YYYY-MM-DD
+    if (/^\d{4}-\d{2}-\d{2}$/.test(input)) {
+        const parsed = new Date(`${input}T00:00:00.000Z`);
+
+        if (
+            !Number.isNaN(parsed.getTime()) &&
+            parsed.toISOString().slice(0, 10) === input
+        ) {
+            return input;
+        }
+
+        return null;
+    }
+
+    // ISO date/time
+    const parsed = new Date(input);
+
+    if (Number.isNaN(parsed.getTime())) {
+        return null;
+    }
+
+    return parsed.toISOString().slice(0, 10);
 }
 
 function isValidDate(value) {
-  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-    return false;
-  }
-
-  const parsedDate = new Date(`${value}T00:00:00.000Z`);
-
-  return (
-    !Number.isNaN(parsedDate.getTime()) &&
-    parsedDate.toISOString().slice(0, 10) === value
-  );
+    return normalizeDate(value) !== null;
 }
 
 function toDateString(value) {
-  if (!value) return null;
+    if (!value) return null;
 
-  if (value instanceof Date) {
-    return value.toISOString().slice(0, 10);
-  }
+    if (value instanceof Date) {
+        return value.toISOString().slice(0, 10);
+    }
 
-  return String(value).slice(0, 10);
+    return String(value).slice(0, 10);
+}
+
+function normalizeOptionalText(value) {
+    if (value === undefined || value === null) {
+        return null;
+    }
+
+    const normalized = String(value).trim();
+
+    return normalized === "" ? null : normalized;
+}
+
+function normalizeOptionalId(value) {
+    if (
+        value === undefined ||
+        value === null ||
+        value === "" ||
+        value === "null" ||
+        value === "undefined"
+    ) {
+        return null;
+    }
+
+    const normalized = String(value).trim();
+
+    if (
+        normalized === "" ||
+        normalized === "null" ||
+        normalized === "undefined"
+    ) {
+        return null;
+    }
+
+    if (!isValidId(normalized)) {
+        return undefined;
+    }
+
+    return Number(normalized);
+}
+
+function normalizeRequiredText(value) {
+    if (value === undefined || value === null) {
+        return null;
+    }
+
+    const normalized = String(value).trim();
+
+    return normalized === "" ? null : normalized;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -130,6 +245,7 @@ const coordinatorSelectQuery = `
         tc.name,
         tc.mother_company,
         tc.advertising_company_id,
+        ac.name AS advertising_company_name,
         ac.name AS advertising_company,
         tc.national_id_number,
         tc.Security_Situation AS security_situation,
@@ -148,480 +264,648 @@ const coordinatorSelectQuery = `
 /* -------------------------------------------------------------------------- */
 
 const TemporaryCoordinatorController = {
-  /* ---------------------------------------------------------------------- */
-  /* CREATE                                                                 */
-  /* ---------------------------------------------------------------------- */
 
-  createTemporaryCoordinator: async (req, res) => {
-    try {
-      const {
-        name,
-        mother_company,
-        advertising_company_id,
-        national_id_number,
-        branch,
-        from_date,
-        to_date,
-        notes,
-      } = req.body;
+    /* ---------------------------------------------------------------------- */
+    /* CREATE                                                                 */
+    /* ---------------------------------------------------------------------- */
 
-      if (
-        typeof name !== "string" ||
-        !name.trim() ||
-        typeof mother_company !== "string" ||
-        !mother_company.trim() ||
-        typeof national_id_number !== "string" ||
-        !national_id_number.trim() ||
-        typeof branch !== "string" ||
-        !branch.trim() ||
-        !isValidId(advertising_company_id) ||
-        !isValidDate(from_date) ||
-        !isValidDate(to_date)
-      ) {
-        return res.status(400).json({
-          message: "Please provide all required fields.",
-        });
-      }
+    createTemporaryCoordinator: async (req, res) => {
+        try {
+            const {
+                name,
+                mother_company,
+                advertising_company_id,
+                national_id_number,
+                branch,
+                from_date,
+                to_date,
+                notes,
+            } = req.body;
 
-      if (from_date > to_date) {
-        return res.status(400).json({
-          message: "The end date cannot be before the start date.",
-        });
-      }
+            // Required fields
+            const normalizedName = normalizeRequiredText(name);
+            const normalizedNationalId =
+                normalizeRequiredText(national_id_number);
+            const normalizedBranch = normalizeRequiredText(branch);
 
-      if (notes !== undefined && notes !== null && typeof notes !== "string") {
-        return res.status(400).json({
-          message: "Invalid notes value.",
-        });
-      }
+            const normalizedFromDate = normalizeDate(from_date);
+            const normalizedToDate = normalizeDate(to_date);
 
-      const pool = await retailPoolPromise;
+            // Optional fields
+            const normalizedMotherCompany =
+                normalizeOptionalText(mother_company);
 
-      if (!pool) {
-        throw new Error("Database unavailable.");
-      }
+            const normalizedAdvertisingCompanyId =
+                normalizeOptionalId(advertising_company_id);
 
-      // Always retrieve the status from Security Management.
-      const securitySituation =
-        await getSecuritySituationByNationalId(national_id_number);
+            if (
+                !normalizedName ||
+                !normalizedNationalId ||
+                !normalizedBranch ||
+                !normalizedFromDate ||
+                !normalizedToDate
+            ) {
+                return res.status(400).json({
+                    message: "Please provide all required fields.",
+                    requiredFields: [
+                        "name",
+                        "national_id_number",
+                        "branch",
+                        "from_date",
+                        "to_date",
+                    ],
+                    receivedFields: {
+                        name: Boolean(normalizedName),
+                        national_id_number: Boolean(normalizedNationalId),
+                        branch: Boolean(normalizedBranch),
+                        from_date: Boolean(normalizedFromDate),
+                        to_date: Boolean(normalizedToDate),
+                    },
+                });
+            }
 
-      const result = await pool
-        .request()
-        .input("name", sql.NVarChar(150), name.trim())
-        .input("mother_company", sql.NVarChar(150), mother_company.trim())
-        .input(
-          "advertising_company_id",
-          sql.Int,
-          Number(advertising_company_id),
-        )
-        .input(
-          "national_id_number",
-          sql.NVarChar(20),
-          national_id_number.trim(),
-        )
-        .input("security_situation", sql.NVarChar(100), securitySituation)
-        .input("branch", sql.NVarChar(150), branch.trim())
-        .input("from_date", sql.Date, from_date)
-        .input("to_date", sql.Date, to_date)
-        .input("notes", sql.NVarChar(sql.MAX), notes?.trim() || null).query(`
-INSERT INTO dbo.temporary_coordinator (
-    name,
-    mother_company,
-    advertising_company_id,
-    national_id_number,
-    Security_Situation,
-    branch,
-    from_date,
-    to_date,
-    notes
-)
-OUTPUT INSERTED.id
-VALUES (
-    @name,
-    @mother_company,
-    @advertising_company_id,
-    @national_id_number,
-    @security_situation,
-    @branch,
-    @from_date,
-    @to_date,
-    @notes
-);
+            if (normalizedAdvertisingCompanyId === undefined) {
+                return res.status(400).json({
+                    message: "Invalid advertising company ID.",
+                });
+            }
+
+            if (normalizedFromDate > normalizedToDate) {
+                return res.status(400).json({
+                    message: "The end date cannot be before the start date.",
+                });
+            }
+
+            if (
+                normalizedMotherCompany !== null &&
+                normalizedMotherCompany.length > 150
+            ) {
+                return res.status(400).json({
+                    message: "Mother company cannot exceed 150 characters.",
+                });
+            }
+
+            if (
+                notes !== undefined &&
+                notes !== null &&
+                typeof notes !== "string"
+            ) {
+                return res.status(400).json({
+                    message: "Invalid notes value.",
+                });
+            }
+
+            const pool = await retailPoolPromise;
+
+            if (!pool) {
+                throw new Error("Database unavailable.");
+            }
+
+            const securitySituation =
+                await getSecuritySituationByNationalId(
+                    normalizedNationalId
+                );
+
+            const result = await pool
+                .request()
+                .input(
+                    "name",
+                    sql.NVarChar(150),
+                    normalizedName
+                )
+                .input(
+                    "mother_company",
+                    sql.NVarChar(150),
+                    normalizedMotherCompany
+                )
+                .input(
+                    "advertising_company_id",
+                    sql.Int,
+                    normalizedAdvertisingCompanyId
+                )
+                .input(
+                    "national_id_number",
+                    sql.NVarChar(20),
+                    normalizedNationalId
+                )
+                .input(
+                    "security_situation",
+                    sql.NVarChar(100),
+                    securitySituation
+                )
+                .input(
+                    "branch",
+                    sql.NVarChar(150),
+                    normalizedBranch
+                )
+                .input(
+                    "from_date",
+                    sql.Date,
+                    normalizedFromDate
+                )
+                .input(
+                    "to_date",
+                    sql.Date,
+                    normalizedToDate
+                )
+                .input(
+                    "notes",
+                    sql.NVarChar(sql.MAX),
+                    normalizeOptionalText(notes)
+                )
+                .query(`
+                    INSERT INTO dbo.temporary_coordinator (
+                        name,
+                        mother_company,
+                        advertising_company_id,
+                        national_id_number,
+                        Security_Situation,
+                        branch,
+                        from_date,
+                        to_date,
+                        notes
+                    )
+                    OUTPUT INSERTED.id
+                    VALUES (
+                        @name,
+                        @mother_company,
+                        @advertising_company_id,
+                        @national_id_number,
+                        @security_situation,
+                        @branch,
+                        @from_date,
+                        @to_date,
+                        @notes
+                    );
                 `);
 
-      const newId = result.recordset[0].id;
+            const newId = result.recordset[0].id;
 
-      const coordinatorResult = await pool.request().input("id", sql.Int, newId)
-        .query(`
+            const coordinatorResult = await pool
+                .request()
+                .input("id", sql.Int, newId)
+                .query(`
                     ${coordinatorSelectQuery}
                     WHERE tc.id = @id
                       AND tc.isdeleted = 0;
                 `);
 
-      const coordinators = await getRetailNames(coordinatorResult.recordset);
+            const coordinators = await getRetailNames(
+                coordinatorResult.recordset
+            );
 
-      return res.status(201).json({
-        message: "Temporary coordinator created successfully.",
-        coordinator: coordinators[0],
-      });
-    } catch (error) {
-      console.error("createTemporaryCoordinator:", error);
+            return res.status(201).json({
+                message: "Temporary coordinator created successfully.",
+                coordinator: coordinators[0],
+            });
 
-      if (error.number === 547) {
-        return res.status(400).json({
-          message: "The selected advertising company does not exist.",
-        });
-      }
+        } catch (error) {
+            console.error("createTemporaryCoordinator:", error);
 
-      return res.status(500).json({
-        message: "Failed to create temporary coordinator.",
-        error: error.message,
-      });
-    }
-  },
+            if (error.number === 547) {
+                return res.status(400).json({
+                    message: "The selected advertising company does not exist.",
+                });
+            }
 
-  /* ---------------------------------------------------------------------- */
-  /* GET ALL                                                                */
-  /* ---------------------------------------------------------------------- */
+            return res.status(500).json({
+                message: "Failed to create temporary coordinator.",
+                error: error.message,
+            });
+        }
+    },
 
-  getAllTemporaryCoordinators: async (req, res) => {
-    try {
-      const pool = await retailPoolPromise;
+    /* ---------------------------------------------------------------------- */
+    /* GET ALL                                                                */
+    /* ---------------------------------------------------------------------- */
 
-      const result = await pool.request().query(`
+    getAllTemporaryCoordinators: async (req, res) => {
+        try {
+            const pool = await retailPoolPromise;
+
+            const result = await pool.request().query(`
                 ${coordinatorSelectQuery}
                 WHERE tc.isdeleted = 0
                 ORDER BY tc.id DESC;
             `);
 
-      const coordinators = await getRetailNames(result.recordset);
+            const coordinators = await getRetailNames(
+                result.recordset
+            );
 
-      return res.status(200).json({
-        message: "Temporary coordinators retrieved successfully.",
-        coordinators,
-      });
-    } catch (error) {
-      console.error("getAllTemporaryCoordinators:", error);
+            return res.status(200).json({
+                message: "Temporary coordinators retrieved successfully.",
+                coordinators,
+            });
 
-      return res.status(500).json({
-        message: "Failed to retrieve temporary coordinators.",
-        error: error.message,
-      });
-    }
-  },
+        } catch (error) {
+            console.error("getAllTemporaryCoordinators:", error);
 
-  /* ---------------------------------------------------------------------- */
-  /* GET BY ID                                                              */
-  /* ---------------------------------------------------------------------- */
+            return res.status(500).json({
+                message: "Failed to retrieve temporary coordinators.",
+                error: error.message,
+            });
+        }
+    },
 
-  getTemporaryCoordinatorById: async (req, res) => {
-    try {
-      const { id } = req.params;
+    /* ---------------------------------------------------------------------- */
+    /* GET BY ID                                                              */
+    /* ---------------------------------------------------------------------- */
 
-      if (!isValidId(id)) {
-        return res.status(400).json({
-          message: "Invalid temporary coordinator ID.",
-        });
-      }
+    getTemporaryCoordinatorById: async (req, res) => {
+        try {
+            const { id } = req.params;
 
-      const pool = await retailPoolPromise;
+            if (!isValidId(id)) {
+                return res.status(400).json({
+                    message: "Invalid temporary coordinator ID.",
+                });
+            }
 
-      const result = await pool.request().input("id", sql.Int, Number(id))
-        .query(`
+            const pool = await retailPoolPromise;
+
+            const result = await pool
+                .request()
+                .input("id", sql.Int, Number(id))
+                .query(`
                     ${coordinatorSelectQuery}
                     WHERE tc.id = @id
                       AND tc.isdeleted = 0;
                 `);
 
-      if (!result.recordset.length) {
-        return res.status(404).json({
-          message: "Temporary coordinator not found.",
-        });
-      }
+            if (!result.recordset.length) {
+                return res.status(404).json({
+                    message: "Temporary coordinator not found.",
+                });
+            }
 
-      const coordinators = await getRetailNames(result.recordset);
+            const coordinators = await getRetailNames(
+                result.recordset
+            );
 
-      return res.status(200).json({
-        message: "Temporary coordinator retrieved successfully.",
-        coordinator: coordinators[0],
-      });
-    } catch (error) {
-      console.error("getTemporaryCoordinatorById:", error);
+            return res.status(200).json({
+                message: "Temporary coordinator retrieved successfully.",
+                coordinator: coordinators[0],
+            });
 
-      return res.status(500).json({
-        message: "Failed to retrieve temporary coordinator.",
-        error: error.message,
-      });
-    }
-  },
+        } catch (error) {
+            console.error("getTemporaryCoordinatorById:", error);
 
-  /* ---------------------------------------------------------------------- */
-  /* UPDATE                                                                 */
-  /* ---------------------------------------------------------------------- */
+            return res.status(500).json({
+                message: "Failed to retrieve temporary coordinator.",
+                error: error.message,
+            });
+        }
+    },
 
-  updateTemporaryCoordinator: async (req, res) => {
-    try {
-      const { id } = req.params;
+    /* ---------------------------------------------------------------------- */
+    /* UPDATE                                                                 */
+    /* ---------------------------------------------------------------------- */
 
-      if (!isValidId(id)) {
-        return res.status(400).json({
-          message: "Invalid temporary coordinator ID.",
-        });
-      }
+    updateTemporaryCoordinator: async (req, res) => {
+        try {
+            const { id } = req.params;
 
-      const {
-        name,
-        mother_company,
-        advertising_company_id,
-        national_id_number,
-        branch,
-        from_date,
-        to_date,
-        notes,
-      } = req.body;
+            if (!isValidId(id)) {
+                return res.status(400).json({
+                    message: "Invalid temporary coordinator ID.",
+                });
+            }
 
-      const pool = await retailPoolPromise;
+            const {
+                name,
+                mother_company,
+                advertising_company_id,
+                national_id_number,
+                branch,
+                from_date,
+                to_date,
+                notes,
+            } = req.body;
 
-      const request = pool.request();
-      request.input("id", sql.Int, Number(id));
+            const pool = await retailPoolPromise;
 
-      const existingResult = await request.query(`
+            if (!pool) {
+                throw new Error("Database unavailable.");
+            }
+
+            const request = pool.request();
+
+            request.input("id", sql.Int, Number(id));
+
+            const existingResult = await request.query(`
                 SELECT *
                 FROM dbo.temporary_coordinator
                 WHERE id = @id
                   AND isdeleted = 0;
             `);
 
-      if (!existingResult.recordset.length) {
-        return res.status(404).json({
-          message: "Temporary coordinator not found.",
-        });
-      }
+            if (!existingResult.recordset.length) {
+                return res.status(404).json({
+                    message: "Temporary coordinator not found.",
+                });
+            }
 
-      const existing = existingResult.recordset[0];
+            const existing = existingResult.recordset[0];
 
-      const fields = {
-        name: {
-          value: name,
-          type: sql.NVarChar(150),
-        },
-        mother_company: {
-          value: mother_company,
-          type: sql.NVarChar(150),
-        },
-        advertising_company_id: {
-          value: advertising_company_id,
-          type: sql.Int,
-        },
-        national_id_number: {
-          value: national_id_number,
-          type: sql.NVarChar(20),
-        },
-        branch: {
-          value: branch,
-          type: sql.NVarChar(150),
-        },
-        from_date: {
-          value: from_date,
-          type: sql.Date,
-        },
-        to_date: {
-          value: to_date,
-          type: sql.Date,
-        },
-        notes: {
-          value: notes,
-          type: sql.NVarChar(sql.MAX),
-        },
-      };
+            const fields = {
+                name: {
+                    value: name,
+                    type: sql.NVarChar(150),
+                },
 
-      const updates = Object.entries(fields).filter(([key]) =>
-        Object.prototype.hasOwnProperty.call(req.body, key),
-      );
+                mother_company: {
+                    value: mother_company,
+                    type: sql.NVarChar(150),
+                },
 
-      if (!updates.length) {
-        return res.status(400).json({
-          message: "No fields provided for update.",
-        });
-      }
+                advertising_company_id: {
+                    value: advertising_company_id,
+                    type: sql.Int,
+                },
 
-      // Validate required text fields.
-      for (const key of [
-        "name",
-        "mother_company",
-        "national_id_number",
-        "branch",
-      ]) {
-        if (
-          Object.prototype.hasOwnProperty.call(req.body, key) &&
-          (typeof req.body[key] !== "string" || !req.body[key].trim())
-        ) {
-          return res.status(400).json({
-            message: `${key} cannot be empty.`,
-          });
-        }
-      }
+                national_id_number: {
+                    value: national_id_number,
+                    type: sql.NVarChar(20),
+                },
 
-      if (
-        Object.prototype.hasOwnProperty.call(req.body, "notes") &&
-        notes !== null &&
-        notes !== undefined &&
-        typeof notes !== "string"
-      ) {
-        return res.status(400).json({
-          message: "Invalid notes value.",
-        });
-      }
+                branch: {
+                    value: branch,
+                    type: sql.NVarChar(150),
+                },
 
-      if (
-        Object.prototype.hasOwnProperty.call(
-          req.body,
-          "advertising_company_id",
-        ) &&
-        !isValidId(advertising_company_id)
-      ) {
-        return res.status(400).json({
-          message: "Invalid advertising company ID.",
-        });
-      }
+                from_date: {
+                    value: from_date,
+                    type: sql.Date,
+                },
 
-      for (const key of ["from_date", "to_date"]) {
-        if (
-          Object.prototype.hasOwnProperty.call(req.body, key) &&
-          !isValidDate(req.body[key])
-        ) {
-          return res.status(400).json({
-            message: `Invalid ${key}.`,
-          });
-        }
-      }
+                to_date: {
+                    value: to_date,
+                    type: sql.Date,
+                },
 
-      const finalFromDate = Object.hasOwn(req.body, "from_date")
-        ? from_date
-        : toDateString(existing.from_date);
+                notes: {
+                    value: notes,
+                    type: sql.NVarChar(sql.MAX),
+                },
+            };
 
-      const finalToDate = Object.hasOwn(req.body, "to_date")
-        ? to_date
-        : toDateString(existing.to_date);
+            const updates = Object.entries(fields).filter(
+                ([key]) =>
+                    Object.prototype.hasOwnProperty.call(
+                        req.body,
+                        key
+                    )
+            );
 
-      if (finalFromDate > finalToDate) {
-        return res.status(400).json({
-          message: "The end date cannot be before the start date.",
-        });
-      }
+            if (!updates.length) {
+                return res.status(400).json({
+                    message: "No fields provided for update.",
+                });
+            }
 
-      // Re-check security only if the national ID actually changes.
-      const nationalIdChanged =
-        Object.hasOwn(req.body, "national_id_number") &&
-        String(national_id_number).trim() !==
-          String(existing.national_id_number ?? "").trim();
+            // Required text fields cannot be empty when provided.
+            for (const key of [
+                "name",
+                "national_id_number",
+                "branch",
+            ]) {
+                if (
+                    Object.prototype.hasOwnProperty.call(req.body, key)
+                ) {
+                    const normalized = normalizeRequiredText(
+                        req.body[key]
+                    );
 
-      let securitySituation = null;
+                    if (!normalized) {
+                        return res.status(400).json({
+                            message: `${key} cannot be empty.`,
+                        });
+                    }
 
-      if (nationalIdChanged) {
-        securitySituation =
-          await getSecuritySituationByNationalId(national_id_number);
-      }
+                    fields[key].value = normalized;
+                }
+            }
 
-      const setClauses = [];
+            // Optional mother company.
+            let normalizedMotherCompany;
 
-      updates.forEach(([key, field], index) => {
-        const parameterName = `value${index}`;
+            if (
+                Object.prototype.hasOwnProperty.call(
+                    req.body,
+                    "mother_company"
+                )
+            ) {
+                normalizedMotherCompany =
+                    normalizeOptionalText(mother_company);
 
-        let value = field.value;
+                if (
+                    normalizedMotherCompany !== null &&
+                    normalizedMotherCompany.length > 150
+                ) {
+                    return res.status(400).json({
+                        message: "Mother company cannot exceed 150 characters.",
+                    });
+                }
+            }
 
-        if (typeof value === "string") {
-          value = value.trim();
-        }
+            // Optional advertising company ID.
+            let normalizedAdvertisingCompanyId;
 
-        if (key === "notes" && !value) {
-          value = null;
-        }
+            if (
+                Object.prototype.hasOwnProperty.call(
+                    req.body,
+                    "advertising_company_id"
+                )
+            ) {
+                normalizedAdvertisingCompanyId =
+                    normalizeOptionalId(advertising_company_id);
 
-        if (key === "advertising_company_id") {
-          value = Number(value);
-        }
+                if (normalizedAdvertisingCompanyId === undefined) {
+                    return res.status(400).json({
+                        message: "Invalid advertising company ID.",
+                    });
+                }
+            }
 
-        request.input(parameterName, field.type, value);
+            // Optional notes.
+            if (
+                Object.prototype.hasOwnProperty.call(req.body, "notes") &&
+                notes !== null &&
+                notes !== undefined &&
+                typeof notes !== "string"
+            ) {
+                return res.status(400).json({
+                    message: "Invalid notes value.",
+                });
+            }
 
-        setClauses.push(`${key} = @${parameterName}`);
-      });
+            // Validate and normalize dates.
+            for (const key of ["from_date", "to_date"]) {
+                if (
+                    Object.prototype.hasOwnProperty.call(req.body, key)
+                ) {
+                    const normalizedDate = normalizeDate(req.body[key]);
 
-      if (nationalIdChanged) {
-        request.input(
-          "security_situation",
-          sql.NVarChar(100),
-          securitySituation,
-        );
+                    if (!normalizedDate) {
+                        return res.status(400).json({
+                            message: `Invalid ${key}.`,
+                        });
+                    }
 
-        setClauses.push("Security_Situation = @security_situation");
-      }
+                    fields[key].value = normalizedDate;
+                }
+            }
 
-      await request.query(`
+            const finalFromDate =
+                Object.hasOwn(req.body, "from_date")
+                    ? fields.from_date.value
+                    : toDateString(existing.from_date);
+
+            const finalToDate =
+                Object.hasOwn(req.body, "to_date")
+                    ? fields.to_date.value
+                    : toDateString(existing.to_date);
+
+            if (finalFromDate > finalToDate) {
+                return res.status(400).json({
+                    message: "The end date cannot be before the start date.",
+                });
+            }
+
+            // Re-check security only if the national ID changes.
+            const nationalIdChanged =
+                Object.hasOwn(req.body, "national_id_number") &&
+                String(national_id_number).trim() !==
+                    String(existing.national_id_number ?? "").trim();
+
+            let securitySituation = null;
+
+            if (nationalIdChanged) {
+                securitySituation =
+                    await getSecuritySituationByNationalId(
+                        String(national_id_number).trim()
+                    );
+            }
+
+            const setClauses = [];
+
+            updates.forEach(([key, field], index) => {
+                const parameterName = `value${index}`;
+
+                let value = field.value;
+
+                if (key === "mother_company") {
+                    value = normalizedMotherCompany;
+                } else if (key === "advertising_company_id") {
+                    value = normalizedAdvertisingCompanyId;
+                } else if (key === "notes") {
+                    value = normalizeOptionalText(value);
+                } else if (
+                    key === "from_date" ||
+                    key === "to_date"
+                ) {
+                    value = normalizeDate(value);
+                } else if (typeof value === "string") {
+                    value = value.trim();
+                }
+
+                request.input(
+                    parameterName,
+                    field.type,
+                    value
+                );
+
+                setClauses.push(
+                    `${key} = @${parameterName}`
+                );
+            });
+
+            if (nationalIdChanged) {
+                request.input(
+                    "security_situation",
+                    sql.NVarChar(100),
+                    securitySituation
+                );
+
+                setClauses.push(
+                    "Security_Situation = @security_situation"
+                );
+            }
+
+            await request.query(`
                 UPDATE dbo.temporary_coordinator
                 SET ${setClauses.join(", ")}
                 WHERE id = @id
                   AND isdeleted = 0;
             `);
 
-      const updatedResult = await pool
-        .request()
-        .input("id", sql.Int, Number(id)).query(`
+            const updatedResult = await pool
+                .request()
+                .input("id", sql.Int, Number(id))
+                .query(`
                     ${coordinatorSelectQuery}
                     WHERE tc.id = @id
                       AND tc.isdeleted = 0;
                 `);
 
-      if (!updatedResult.recordset.length) {
-        return res.status(404).json({
-          message: "Temporary coordinator not found.",
-        });
-      }
+            if (!updatedResult.recordset.length) {
+                return res.status(404).json({
+                    message: "Temporary coordinator not found.",
+                });
+            }
 
-      const coordinators = await getRetailNames(updatedResult.recordset);
+            const coordinators = await getRetailNames(
+                updatedResult.recordset
+            );
 
-      return res.status(200).json({
-        message: "Temporary coordinator updated successfully.",
-        coordinator: coordinators[0],
-        updatedFields: [
-          ...updates.map(([key]) => key),
-          ...(nationalIdChanged ? ["security_situation"] : []),
-        ],
-      });
-    } catch (error) {
-      console.error("updateTemporaryCoordinator:", error);
+            return res.status(200).json({
+                message: "Temporary coordinator updated successfully.",
+                coordinator: coordinators[0],
+                updatedFields: [
+                    ...updates.map(([key]) => key),
+                    ...(nationalIdChanged
+                        ? ["security_situation"]
+                        : []),
+                ],
+            });
 
-      if (error.number === 547) {
-        return res.status(400).json({
-          message: "The selected advertising company does not exist.",
-        });
-      }
+        } catch (error) {
+            console.error("updateTemporaryCoordinator:", error);
 
-      return res.status(500).json({
-        message: "Failed to update temporary coordinator.",
-        error: error.message,
-      });
-    }
-  },
+            if (error.number === 547) {
+                return res.status(400).json({
+                    message: "The selected advertising company does not exist.",
+                });
+            }
 
-  /* ---------------------------------------------------------------------- */
-  /* DELETE                                                                 */
-  /* ---------------------------------------------------------------------- */
+            return res.status(500).json({
+                message: "Failed to update temporary coordinator.",
+                error: error.message,
+            });
+        }
+    },
 
-  deleteTemporaryCoordinator: async (req, res) => {
-    try {
-      const { id } = req.params;
+    /* ---------------------------------------------------------------------- */
+    /* DELETE                                                                 */
+    /* ---------------------------------------------------------------------- */
 
-      if (!isValidId(id)) {
-        return res.status(400).json({
-          message: "Invalid temporary coordinator ID.",
-        });
-      }
+    deleteTemporaryCoordinator: async (req, res) => {
+        try {
+            const { id } = req.params;
 
-      const pool = await retailPoolPromise;
+            if (!isValidId(id)) {
+                return res.status(400).json({
+                    message: "Invalid temporary coordinator ID.",
+                });
+            }
 
-      const result = await pool.request().input("id", sql.Int, Number(id))
-        .query(`
+            const pool = await retailPoolPromise;
+
+            const result = await pool
+                .request()
+                .input("id", sql.Int, Number(id))
+                .query(`
                     UPDATE dbo.temporary_coordinator
                     SET isdeleted = 1
                     WHERE id = @id
@@ -630,24 +914,25 @@ VALUES (
                     SELECT @@ROWCOUNT AS affectedRows;
                 `);
 
-      if (result.recordset[0].affectedRows === 0) {
-        return res.status(404).json({
-          message: "Temporary coordinator not found.",
-        });
-      }
+            if (result.recordset[0].affectedRows === 0) {
+                return res.status(404).json({
+                    message: "Temporary coordinator not found.",
+                });
+            }
 
-      return res.status(200).json({
-        message: "Temporary coordinator deleted successfully.",
-      });
-    } catch (error) {
-      console.error("deleteTemporaryCoordinator:", error);
+            return res.status(200).json({
+                message: "Temporary coordinator deleted successfully.",
+            });
 
-      return res.status(500).json({
-        message: "Failed to delete temporary coordinator.",
-        error: error.message,
-      });
-    }
-  },
+        } catch (error) {
+            console.error("deleteTemporaryCoordinator:", error);
+
+            return res.status(500).json({
+                message: "Failed to delete temporary coordinator.",
+                error: error.message,
+            });
+        }
+    },
 };
 
 export default TemporaryCoordinatorController;

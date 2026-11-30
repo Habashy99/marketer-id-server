@@ -1,21 +1,54 @@
+
 import express from "express";
 import ManufacturingCostController from "../controllers/manufacturingCostController.js";
 import authMiddleware from "../middlewares/auth.js";
 
 const router = express.Router();
 
-// Search ingredient names, barcodes and itemean directly in SQL Server.
+router.use(authMiddleware);
+
+/* Shared data */
 router.get(
-  "/search/:search",
-  authMiddleware,
-  ManufacturingCostController.searchProducts,
+  "/shared-data",
+  ManufacturingCostController.getSharedData,
 );
 
-// Keep the existing single-product lookup for the base product flow.
+/* Manufactured products */
+router.get(
+  "/products",
+  ManufacturingCostController.getManufacturedProducts,
+);
+
+router.get(
+  "/products/:id",
+  ManufacturingCostController.getManufacturedProductById,
+);
+
+router.post(
+  "/products",
+  ManufacturingCostController.saveManufacturedProduct,
+);
+
+router.put(
+  "/products/:id",
+  ManufacturingCostController.saveManufacturedProduct,
+);
+
+router.delete(
+  "/products/:id",
+  ManufacturingCostController.deleteManufacturedProduct,
+);
+
+/* Retail product lookup */
 router.get(
   "/product/:barcode",
-  authMiddleware,
   ManufacturingCostController.getProductByBarcode,
+);
+
+/* Retail materials search */
+router.get(
+  "/materials/search/:keyword",
+  ManufacturingCostController.searchManufacturingMaterials,
 );
 
 export default router;
