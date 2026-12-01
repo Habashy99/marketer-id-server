@@ -85,6 +85,7 @@ async function getRetailNames(coordinators) {
 
   return coordinators.map((coordinator) => {
     const supplierValue = coordinator.company_name;
+
     const supplierId =
       supplierValue === null ||
       supplierValue === undefined ||
@@ -178,6 +179,7 @@ const CoordinatorController = {
         search,
         supplierSearch,
         branchSearch,
+        emailDiscount,
       } = req.query;
 
       const requestedPage = Number(req.query.page ?? 1);
@@ -221,6 +223,36 @@ const CoordinatorController = {
         if (typeof job === "string" && job.trim()) {
           request.input("job", sql.NVarChar(255), job.trim());
           conditions.push("LTRIM(RTRIM(c.job)) = @job");
+        }
+
+        /* -------------------------------------------------------------- */
+        /* EMAIL DISCOUNT FILTER                                           */
+        /* -------------------------------------------------------------- */
+
+        if (
+          emailDiscount !== undefined &&
+          emailDiscount !== ""
+        ) {
+          const normalizedEmailDiscount = String(emailDiscount).trim();
+
+          if (!["نعم", "لا"].includes(normalizedEmailDiscount)) {
+            throw Object.assign(
+              new Error(
+                "Invalid email discount filter. Allowed values: نعم, لا",
+              ),
+              { status: 400 },
+            );
+          }
+
+          request.input(
+            "emailDiscount",
+            sql.NVarChar(100),
+            normalizedEmailDiscount,
+          );
+
+          conditions.push(`
+            LTRIM(RTRIM(ISNULL(c.email_discount, N''))) = @emailDiscount
+          `);
         }
 
         if (filter === "expired") {
@@ -388,6 +420,10 @@ const CoordinatorController = {
         throw new Error("Retail database unavailable");
       }
 
+      /* ------------------------------------------------------------------ */
+      /* COUNT MATCHING COORDINATORS                                        */
+      /* ------------------------------------------------------------------ */
+
       const countRequest = pool.request();
 
       bindFilters(countRequest);
@@ -414,6 +450,10 @@ const CoordinatorController = {
           : Math.min(requestedPage, totalPages);
 
       const offset = (currentPage - 1) * limit;
+
+      /* ------------------------------------------------------------------ */
+      /* GET PAGINATED COORDINATORS                                         */
+      /* ------------------------------------------------------------------ */
 
       const dataRequest = pool.request();
 
@@ -1747,6 +1787,7 @@ const CoordinatorController = {
             c.code,
             c.name,
             c.company_name,
+            LTRIM(RTRIM(s.a_name)) AS supplier_name,
             c.advertising_company_id,
             ac.name AS advertising_company_name,
             c.job,
@@ -1762,6 +1803,11 @@ const CoordinatorController = {
           LEFT JOIN dbo.advertising_companies AS ac
             ON ac.id = c.advertising_company_id
             AND ac.isdeleted = 0
+          LEFT JOIN dbo.sys_supplier AS s
+            ON s.supplierno = TRY_CONVERT(
+              INT,
+              NULLIF(LTRIM(RTRIM(c.company_name)), '')
+            )
           WHERE c.code = @code;
         `);
 
@@ -1775,16 +1821,11 @@ const CoordinatorController = {
 
       console.log("Coordinator retrieved:", {
         code: coordinator.code,
-        profile_picture: coordinator.profile_picture,
-        advertising_company_id:
-          coordinator.advertising_company_id,
-        advertising_company_name:
-          coordinator.advertising_company_name,
-        photoFields: Object.fromEntries(
-          Object.entries(coordinator).filter(([key]) =>
-            /picture|photo/i.test(key),
-          ),
-        ),
+        company_name: coordinator.company_name,
+        supplier_name: coordinator.supplier_name,
+        advertising_company_id: coordinator.advertising_company_id,
+        advertising_company_name: coordinator.advertising_company_name,
+        id_expiry_date: coordinator.id_expiry_date,
       });
 
       return res.status(200).json({

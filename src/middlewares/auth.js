@@ -6,19 +6,13 @@ const authMiddleware = async (req, res, next) => {
     console.log("Auth diagnostic:", {
         path: req.originalUrl,
         origin: req.headers.origin,
-        host: req.headers.host,
         cookieHeaderPresent: Boolean(req.headers.cookie),
-        cookieNames: Object.keys(req.cookies || {}),
         accessTokenPresent: Boolean(req.cookies?.accessToken),
     });
+
     const token = req.cookies?.accessToken;
 
     if (!token) {
-        console.warn("Authentication failed: accessToken cookie is missing", {
-            path: req.originalUrl,
-            origin: req.headers.origin,
-        });
-
         return res.status(401).json({
             message: "Authentication required. Please login.",
         });
@@ -52,12 +46,17 @@ const authMiddleware = async (req, res, next) => {
     }
 
     try {
+        // نفس قاعدة البيانات المستخدمة في Login
         const pool = await retailPoolPromise;
 
         const result = await pool.request()
             .input("id", sql.Int, decoded.id)
             .query(`
-                SELECT id, code, name, type
+                SELECT
+                    id,
+                    code,
+                    name,
+                    type
                 FROM dbo.DelegateuserPermissions
                 WHERE id = @id;
             `);
@@ -77,7 +76,10 @@ const authMiddleware = async (req, res, next) => {
             type: user.type,
         };
 
+        console.log("Authenticated user:", req.user);
+
         return next();
+
     } catch (error) {
         console.error("Authentication database error:", error);
 
