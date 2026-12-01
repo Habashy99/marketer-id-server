@@ -1,4 +1,3 @@
-
 import { retailPoolPromise, sql } from "../config/db.js";
 import { recalculateExchangeCosts } from "../services/costRecalculationService.js";
 
@@ -11,12 +10,9 @@ class DailyExchangeController {
     try {
       const pool = await retailPoolPromise;
 
-      const [
-        exchangesResult,
-        productsResult,
-        suppliersResult,
-      ] = await Promise.all([
-        pool.request().query(`
+      const [exchangesResult, productsResult, suppliersResult] =
+        await Promise.all([
+          pool.request().query(`
           SELECT
             Id,
             ExchangeDate,
@@ -30,7 +26,7 @@ class DailyExchangeController {
           ORDER BY ExchangeDate DESC;
         `),
 
-        pool.request().query(`
+          pool.request().query(`
           SELECT
             dep.Id AS ExchangeProductId,
             dep.ExchangeId,
@@ -48,7 +44,7 @@ class DailyExchangeController {
           ORDER BY dep.Id;
         `),
 
-        pool.request().query(`
+          pool.request().query(`
           SELECT
             ProductId,
             SupplierId,
@@ -57,7 +53,7 @@ class DailyExchangeController {
           WHERE IsActive = 1
           ORDER BY ProductId, IsPreferred DESC;
         `),
-      ]);
+        ]);
 
       /* -------------------------------------------------------------- */
       /* Get Supplier Names                                              */
@@ -65,9 +61,7 @@ class DailyExchangeController {
 
       const supplierIds = [
         ...new Set(
-          suppliersResult.recordset.map((row) =>
-            Number(row.SupplierId),
-          ),
+          suppliersResult.recordset.map((row) => Number(row.SupplierId)),
         ),
       ];
 
@@ -117,8 +111,7 @@ class DailyExchangeController {
         suppliersMap.get(productId).push({
           supplierId,
           supplierName:
-            supplierNamesMap.get(supplierId) ||
-            `مورد رقم ${supplierId}`,
+            supplierNamesMap.get(supplierId) || `مورد رقم ${supplierId}`,
           isPreferred: Boolean(row.IsPreferred),
         });
       }
@@ -145,10 +138,7 @@ class DailyExchangeController {
           name: row.ProductName,
           unit: row.BaseUnit,
           unitName: row.BaseUnit,
-          type:
-            row.ExchangeType === "BALADI"
-              ? "baladi"
-              : "white",
+          type: row.ExchangeType === "BALADI" ? "baladi" : "white",
           suppliers: suppliersMap.get(productId) || [],
           productCategory: row.ProductCategory,
         });
@@ -191,9 +181,7 @@ class DailyExchangeController {
         success: false,
         message: "حدث خطأ أثناء تحميل البورصات اليومية",
         error:
-          process.env.NODE_ENV !== "production"
-            ? error.message
-            : undefined,
+          process.env.NODE_ENV !== "production" ? error.message : undefined,
       });
     }
   }
@@ -214,9 +202,7 @@ class DailyExchangeController {
       const whitePrice = Number(req.body.whitePrice);
       const baladiPrice = Number(req.body.baladiPrice);
 
-      const notes = req.body.notes
-        ? String(req.body.notes).trim()
-        : null;
+      const notes = req.body.notes ? String(req.body.notes).trim() : null;
 
       // Creator must come from authenticated user, not request body.
       const createdBy = Number(req.user?.code);
@@ -232,9 +218,7 @@ class DailyExchangeController {
         });
       }
 
-      const parsedDate = new Date(
-        `${exchangeDate}T00:00:00.000Z`,
-      );
+      const parsedDate = new Date(`${exchangeDate}T00:00:00.000Z`);
 
       if (
         Number.isNaN(parsedDate.getTime()) ||
@@ -266,17 +250,17 @@ class DailyExchangeController {
       }
 
       if (
-  req.user?.code === undefined ||
-  req.user?.code === null ||
-  String(req.user.code).trim() === "" ||
-  !Number.isSafeInteger(createdBy) ||
-  createdBy <= 0
-) {
-  return res.status(401).json({
-    success: false,
-    message: "تعذر تحديد كود الموظف المسجل دخوله",
-  });
-}
+        req.user?.code === undefined ||
+        req.user?.code === null ||
+        String(req.user.code).trim() === "" ||
+        !Number.isSafeInteger(createdBy) ||
+        createdBy <= 0
+      ) {
+        return res.status(401).json({
+          success: false,
+          message: "تعذر تحديد كود الموظف المسجل دخوله",
+        });
+      }
 
       /* -------------------------------------------------------------- */
       /* 2. Start Transaction                                            */
@@ -293,11 +277,7 @@ class DailyExchangeController {
       request.input("whitePrice", sql.Decimal(18, 3), whitePrice);
       request.input("baladiPrice", sql.Decimal(18, 3), baladiPrice);
       request.input("notes", sql.NVarChar(500), notes);
-      request.input(
-        "createdBy",
-        sql.NVarChar(50),
-        String(createdBy).trim(),
-      );
+      request.input("createdBy", sql.NVarChar(50), String(createdBy).trim());
 
       /* -------------------------------------------------------------- */
       /* 3. Create Or Update Exchange                                    */
@@ -433,9 +413,7 @@ class DailyExchangeController {
       const row = result.recordset?.[0];
 
       if (!row) {
-        throw new Error(
-          "تعذر استرجاع بيانات البورصة بعد الحفظ",
-        );
+        throw new Error("تعذر استرجاع بيانات البورصة بعد الحفظ");
       }
 
       const exchangeId = Number(row.Id);
@@ -474,8 +452,7 @@ class DailyExchangeController {
           success: false,
           exchangeSaved: true,
           recalculationFailed: true,
-          message:
-            "تم حفظ البورصة وربط المنتجات، لكن فشلت إعادة حساب التكاليف",
+          message: "تم حفظ البورصة وربط المنتجات، لكن فشلت إعادة حساب التكاليف",
           error:
             process.env.NODE_ENV !== "production"
               ? recalculationError.message
@@ -531,10 +508,7 @@ class DailyExchangeController {
         try {
           await transaction.rollback();
         } catch (rollbackError) {
-          console.error(
-            "Save exchange rollback error:",
-            rollbackError.message,
-          );
+          console.error("Save exchange rollback error:", rollbackError.message);
         }
       }
 
@@ -544,12 +518,18 @@ class DailyExchangeController {
         success: false,
         message: "حدث خطأ أثناء حفظ البورصة اليومية",
         error:
-          process.env.NODE_ENV !== "production"
-            ? error.message
-            : undefined,
+          process.env.NODE_ENV !== "production" ? error.message : undefined,
       });
     }
   }
+
+  /* ====================================================================== */
+  /* GET PRODUCT BY BARCODE / EAN / SCALE ID / NAME                         */
+  /* ====================================================================== */
+
+  /* ====================================================================== */
+  /* GET PRODUCT BY BARCODE / EAN / SCALE ID / NAME                         */
+  /* ====================================================================== */
 
   /* ====================================================================== */
   /* GET PRODUCT BY BARCODE / EAN / SCALE ID / NAME                         */
@@ -562,84 +542,93 @@ class DailyExchangeController {
       if (!search) {
         return res.status(400).json({
           success: false,
-          message:
-            "من فضلك أدخل باركود أو اسم المنتج أو رقم الميزان",
+          message: "من فضلك أدخل باركود أو اسم المنتج أو رقم الميزان",
         });
       }
 
       const pool = await retailPoolPromise;
 
       let itemean = null;
+      let selectedScale = null;
+      let searchMode = "name";
 
       const isNumeric = /^\d+$/.test(search);
-      const scaleId = isNumeric ? Number(search) : null;
 
-      /* Search by Scale ID */
+      /* ------------------------------------------------------------------ */
+      /* 1. Search by Scale ID                                              */
+      /* ------------------------------------------------------------------ */
 
-      if (scaleId !== null) {
+      if (isNumeric) {
         const scaleLookup = await pool
           .request()
-          .input("scaleId", sql.Int, scaleId)
-          .query(`
-            SELECT TOP (1)
-              itemean
-            FROM dbo.sys_item_scales
-            WHERE scale_id = @scaleId;
-          `);
+          .input("scaleId", sql.Int, Number(search)).query(`
+          SELECT TOP (1)
+            scale_id,
+            LTRIM(RTRIM(itemean)) AS itemean,
+            LTRIM(RTRIM(barcode)) AS barcode,
+            unit
+          FROM dbo.sys_item_scales
+          WHERE scale_id = @scaleId;
+        `);
 
         if (scaleLookup.recordset.length) {
-          itemean = String(
-            scaleLookup.recordset[0].itemean,
-          ).trim();
+          selectedScale = scaleLookup.recordset[0];
+          itemean = selectedScale.itemean;
+          searchMode = "scale";
         }
       }
 
-      /* Search by Barcode or EAN */
+      /* ------------------------------------------------------------------ */
+      /* 2. Search by Exact Barcode or EAN                                 */
+      /* ------------------------------------------------------------------ */
 
       if (!itemean) {
         const codeLookup = await pool
           .request()
-          .input("search", sql.VarChar(150), search)
-          .query(`
-            SELECT TOP (1)
-              itemean
-            FROM dbo.sys_item_units
-            WHERE barcode = @search
-               OR itemean = @search;
-          `);
+          .input("search", sql.VarChar(150), search).query(`
+          SELECT TOP (1)
+            LTRIM(RTRIM(itemean)) AS itemean
+          FROM dbo.sys_item_units
+          WHERE LTRIM(RTRIM(barcode)) = @search
+             OR LTRIM(RTRIM(itemean)) = @search;
+        `);
 
         if (codeLookup.recordset.length) {
-          itemean = String(
-            codeLookup.recordset[0].itemean,
-          ).trim();
+          itemean = codeLookup.recordset[0].itemean;
+
+          searchMode = "barcode";
         }
       }
 
-      /* Search by Product Name */
+      /* ------------------------------------------------------------------ */
+      /* 3. Search by Product Name                                          */
+      /* ------------------------------------------------------------------ */
 
       if (!itemean) {
         const nameLookup = await pool
           .request()
-          .input("search", sql.NVarChar(150), search)
-          .query(`
-            SELECT TOP (1)
-              i.itemean
-            FROM dbo.sys_item i
-            WHERE i.a_name LIKE N'%' + @search + N'%'
-            ORDER BY
-              CASE
-                WHEN i.a_name = @search THEN 0
-                WHEN i.a_name LIKE @search + N'%' THEN 1
-                ELSE 2
-              END;
-          `);
+          .input("search", sql.NVarChar(150), search).query(`
+          SELECT TOP (1)
+            LTRIM(RTRIM(i.itemean)) AS itemean
+          FROM dbo.sys_item i
+          WHERE i.a_name LIKE N'%' + @search + N'%'
+          ORDER BY
+            CASE
+              WHEN i.a_name = @search THEN 0
+              WHEN i.a_name LIKE @search + N'%' THEN 1
+              ELSE 2
+            END;
+        `);
 
         if (nameLookup.recordset.length) {
-          itemean = String(
-            nameLookup.recordset[0].itemean,
-          ).trim();
+          itemean = nameLookup.recordset[0].itemean;
+          searchMode = "name";
         }
       }
+
+      /* ------------------------------------------------------------------ */
+      /* 4. Product Not Found                                               */
+      /* ------------------------------------------------------------------ */
 
       if (!itemean) {
         return res.status(404).json({
@@ -648,59 +637,56 @@ class DailyExchangeController {
         });
       }
 
-      /* Get Units, Prices and Suppliers */
+      /* ------------------------------------------------------------------ */
+      /* 5. Get Units, Prices and Suppliers                                 */
+      /* ------------------------------------------------------------------ */
 
       const [unitsResult, scalesResult] = await Promise.all([
-        pool
-          .request()
-          .input("itemean", sql.Char(20), itemean)
-          .query(`
-            SELECT
-              LTRIM(RTRIM(iu.barcode)) AS barcode,
-              LTRIM(RTRIM(iu.itemean)) AS itemean,
-              i.a_name AS product_name,
-              iu.unit,
-              u.a_name AS unit_name,
-              iu.costprice,
-              iu.retailprice,
-              iu.old_costprice,
-              iu.old_retailprice,
-              iu.suggested_price,
-              iu.wholeprice,
-              iu.Whole_cost_price,
-              iu.discountvalue,
-              s.supplierno,
-              s.a_name AS supplier_name
-            FROM dbo.sys_item_units iu
-            INNER JOIN dbo.sys_item i
-              ON i.itemean = iu.itemean
-            LEFT JOIN dbo.sys_unit u
-              ON u.unit = iu.unit
-            LEFT JOIN dbo.sys_item_suppliers isp
-              ON isp.barcode = iu.barcode
-              AND isp.itemean = iu.itemean
-              AND isp.unit = iu.unit
-              AND isp.status = 1
-            LEFT JOIN dbo.sys_supplier s
-              ON s.supplierno = isp.supplierno
-              AND s.status = 1
-            WHERE iu.itemean = @itemean
-            ORDER BY s.a_name;
-          `),
+        pool.request().input("itemean", sql.Char(20), itemean).query(`
+          SELECT
+            LTRIM(RTRIM(iu.barcode)) AS barcode,
+            LTRIM(RTRIM(iu.itemean)) AS itemean,
+            i.a_name AS product_name,
+            iu.unit,
+            u.a_name AS unit_name,
+            iu.costprice,
+            iu.retailprice,
+            iu.old_costprice,
+            iu.old_retailprice,
+            iu.suggested_price,
+            iu.wholeprice,
+            iu.Whole_cost_price,
+            iu.discountvalue,
+            s.supplierno,
+            s.a_name AS supplier_name
+          FROM dbo.sys_item_units iu
+          INNER JOIN dbo.sys_item i
+            ON i.itemean = iu.itemean
+          LEFT JOIN dbo.sys_unit u
+            ON u.unit = iu.unit
+          LEFT JOIN dbo.sys_item_suppliers isp
+            ON isp.barcode = iu.barcode
+            AND isp.itemean = iu.itemean
+            AND isp.unit = iu.unit
+            AND isp.status = 1
+          LEFT JOIN dbo.sys_supplier s
+            ON s.supplierno = isp.supplierno
+            AND s.status = 1
+          WHERE iu.itemean = @itemean
+          ORDER BY s.a_name;
+        `),
 
-        pool
-          .request()
-          .input("itemean", sql.Char(20), itemean)
-          .query(`
-            SELECT
-              sc.*,
-              u.a_name AS unit_name
-            FROM dbo.sys_item_scales sc
-            LEFT JOIN dbo.sys_unit u
-              ON u.unit = sc.unit
-            WHERE sc.itemean = @itemean
-            ORDER BY sc.scale_id, sc.unit;
-          `),
+        pool.request().input("itemean", sql.Char(20), itemean).query(`
+          SELECT
+            sc.*,
+            LTRIM(RTRIM(sc.barcode)) AS selected_barcode,
+            u.a_name AS unit_name
+          FROM dbo.sys_item_scales sc
+          LEFT JOIN dbo.sys_unit u
+            ON u.unit = sc.unit
+          WHERE sc.itemean = @itemean
+          ORDER BY sc.scale_id, sc.unit;
+        `),
       ]);
 
       if (!unitsResult.recordset.length) {
@@ -711,9 +697,46 @@ class DailyExchangeController {
       }
 
       const rows = unitsResult.recordset;
-      const firstRow = rows[0];
 
-      /* Collect Suppliers */
+      /* ------------------------------------------------------------------ */
+      /* 6. Select Exact Matching Unit                                      */
+      /* ------------------------------------------------------------------ */
+
+      let selectedUnit = null;
+
+      if (searchMode === "scale" && selectedScale) {
+        selectedUnit = rows.find((row) => {
+          return (
+            String(row.barcode || "").trim() ===
+              String(selectedScale.barcode || "").trim() &&
+            String(row.unit) === String(selectedScale.unit)
+          );
+        });
+
+        // Fallback: match barcode only
+        if (!selectedUnit) {
+          selectedUnit = rows.find(
+            (row) =>
+              String(row.barcode || "").trim() ===
+              String(selectedScale.barcode || "").trim(),
+          );
+        }
+      } else if (searchMode === "barcode") {
+        selectedUnit = rows.find(
+          (row) => String(row.barcode || "").trim() === search,
+        );
+      }
+
+      // Name search or fallback
+      if (!selectedUnit) {
+        selectedUnit = rows[0];
+      }
+
+      const firstRow = selectedUnit;
+
+      /* ------------------------------------------------------------------ */
+      /* 7. Collect Suppliers                                               */
+      /* ------------------------------------------------------------------ */
 
       const suppliersMap = new Map();
 
@@ -730,7 +753,9 @@ class DailyExchangeController {
         }
       }
 
-      /* Collect Units and Prices */
+      /* ------------------------------------------------------------------ */
+      /* 8. Collect Units and Prices                                        */
+      /* ------------------------------------------------------------------ */
 
       const unitsMap = new Map();
 
@@ -756,7 +781,9 @@ class DailyExchangeController {
         }
       }
 
-      /* Response */
+      /* ------------------------------------------------------------------ */
+      /* 9. Response                                                        */
+      /* ------------------------------------------------------------------ */
 
       return res.json({
         success: true,
@@ -785,18 +812,13 @@ class DailyExchangeController {
         },
       });
     } catch (error) {
-      console.error(
-        "Daily exchange product lookup error:",
-        error,
-      );
+      console.error("Daily exchange product lookup error:", error);
 
       return res.status(500).json({
         success: false,
         message: "حدث خطأ أثناء البحث عن المنتج",
         error:
-          process.env.NODE_ENV !== "production"
-            ? error.message
-            : undefined,
+          process.env.NODE_ENV !== "production" ? error.message : undefined,
       });
     }
   }
@@ -820,9 +842,9 @@ class DailyExchangeController {
       const productName = String(product.name || "").trim();
       const unitName = String(product.unitName || "").trim();
 
-      const requestedType = String(
-        product.type || "",
-      ).trim().toLowerCase();
+      const requestedType = String(product.type || "")
+        .trim()
+        .toLowerCase();
 
       const exchangeType =
         requestedType === "baladi"
@@ -837,10 +859,7 @@ class DailyExchangeController {
 
       /* Validation */
 
-      if (
-        !Number.isSafeInteger(exchangeId) ||
-        exchangeId <= 0
-      ) {
+      if (!Number.isSafeInteger(exchangeId) || exchangeId <= 0) {
         return res.status(400).json({
           success: false,
           message: "رقم البورصة غير صحيح",
@@ -887,28 +906,20 @@ class DailyExchangeController {
           rawSuppliers.map((supplier) => {
             const value =
               typeof supplier === "object"
-                ? (
-                    supplier.supplierId ??
-                    supplier.supplier_id ??
-                    supplier.id ??
-                    supplier.code
-                  )
+                ? (supplier.supplierId ??
+                  supplier.supplier_id ??
+                  supplier.id ??
+                  supplier.code)
                 : supplier;
 
             const id = Number(value);
 
-            return Number.isSafeInteger(id) && id > 0
-              ? id
-              : NaN;
+            return Number.isSafeInteger(id) && id > 0 ? id : NaN;
           }),
         ),
       ];
 
-      if (
-        supplierIds.some(
-          (id) => !Number.isSafeInteger(id),
-        )
-      ) {
+      if (supplierIds.some((id) => !Number.isSafeInteger(id))) {
         return res.status(400).json({
           success: false,
           message: "يوجد رقم مورد غير صحيح",
@@ -922,19 +933,13 @@ class DailyExchangeController {
       if (supplierIds.length) {
         const supplierRequest = pool.request();
 
-        const supplierParameters = supplierIds.map(
-          (id, index) => {
-            const parameterName = `supplier${index}`;
+        const supplierParameters = supplierIds.map((id, index) => {
+          const parameterName = `supplier${index}`;
 
-            supplierRequest.input(
-              parameterName,
-              sql.Int,
-              id,
-            );
+          supplierRequest.input(parameterName, sql.Int, id);
 
-            return `@${parameterName}`;
-          },
-        );
+          return `@${parameterName}`;
+        });
 
         const suppliersResult = await supplierRequest.query(`
           SELECT
@@ -951,9 +956,7 @@ class DailyExchangeController {
           suppliers.map((row) => Number(row.SupplierId)),
         );
 
-        const invalidIds = supplierIds.filter(
-          (id) => !foundIds.has(id),
-        );
+        const invalidIds = supplierIds.filter((id) => !foundIds.has(id));
 
         if (invalidIds.length) {
           return res.status(400).json({
@@ -975,11 +978,7 @@ class DailyExchangeController {
 
       const exchangeRequest = new sql.Request(transaction);
 
-      exchangeRequest.input(
-        "exchangeId",
-        sql.BigInt,
-        exchangeId,
-      );
+      exchangeRequest.input("exchangeId", sql.BigInt, exchangeId);
 
       const exchangeResult = await exchangeRequest.query(`
         SELECT Id
@@ -1002,21 +1001,9 @@ class DailyExchangeController {
       const productRequest = new sql.Request(transaction);
 
       productRequest.input("itemean", sql.Char(13), itemean);
-      productRequest.input(
-        "barcode",
-        sql.VarChar(50),
-        barcode || null,
-      );
-      productRequest.input(
-        "productName",
-        sql.NVarChar(250),
-        productName,
-      );
-      productRequest.input(
-        "unitName",
-        sql.VarChar(20),
-        unitName,
-      );
+      productRequest.input("barcode", sql.VarChar(50), barcode || null);
+      productRequest.input("productName", sql.NVarChar(250), productName);
+      productRequest.input("unitName", sql.VarChar(20), unitName);
 
       const productResult = await productRequest.query(`
         DECLARE @ProductId BIGINT;
@@ -1071,8 +1058,7 @@ class DailyExchangeController {
 
         return res.status(409).json({
           success: false,
-          message:
-            "المنتج مسجل بالفعل بتصنيف مختلف عن الدواجن",
+          message: "المنتج مسجل بالفعل بتصنيف مختلف عن الدواجن",
         });
       }
 
@@ -1092,16 +1078,8 @@ class DailyExchangeController {
 
       const duplicateRequest = new sql.Request(transaction);
 
-      duplicateRequest.input(
-        "exchangeId",
-        sql.BigInt,
-        exchangeId,
-      );
-      duplicateRequest.input(
-        "productId",
-        sql.BigInt,
-        productId,
-      );
+      duplicateRequest.input("exchangeId", sql.BigInt, exchangeId);
+      duplicateRequest.input("productId", sql.BigInt, productId);
 
       const duplicateResult = await duplicateRequest.query(`
         SELECT Id
@@ -1124,21 +1102,9 @@ class DailyExchangeController {
 
       const linkRequest = new sql.Request(transaction);
 
-      linkRequest.input(
-        "exchangeId",
-        sql.BigInt,
-        exchangeId,
-      );
-      linkRequest.input(
-        "productId",
-        sql.BigInt,
-        productId,
-      );
-      linkRequest.input(
-        "exchangeType",
-        sql.VarChar(10),
-        exchangeType,
-      );
+      linkRequest.input("exchangeId", sql.BigInt, exchangeId);
+      linkRequest.input("productId", sql.BigInt, productId);
+      linkRequest.input("exchangeType", sql.VarChar(10), exchangeType);
 
       const linkResult = await linkRequest.query(`
         INSERT INTO dbo.DailyExchangeProducts
@@ -1156,19 +1122,13 @@ class DailyExchangeController {
         );
       `);
 
-      const exchangeProductId = Number(
-        linkResult.recordset[0].Id,
-      );
+      const exchangeProductId = Number(linkResult.recordset[0].Id);
 
       /* 5. Synchronize permanent product suppliers */
 
       const deactivateRequest = new sql.Request(transaction);
 
-      deactivateRequest.input(
-        "productId",
-        sql.BigInt,
-        productId,
-      );
+      deactivateRequest.input("productId", sql.BigInt, productId);
 
       if (supplierIds.length) {
         const supplierParameters = supplierIds.map(
@@ -1176,11 +1136,7 @@ class DailyExchangeController {
         );
 
         supplierIds.forEach((id, index) => {
-          deactivateRequest.input(
-            `supplier${index}`,
-            sql.Int,
-            id,
-          );
+          deactivateRequest.input(`supplier${index}`, sql.Int, id);
         });
 
         await deactivateRequest.query(`
@@ -1198,20 +1154,10 @@ class DailyExchangeController {
       }
 
       for (const supplierId of supplierIds) {
-        const supplierLinkRequest = new sql.Request(
-          transaction,
-        );
+        const supplierLinkRequest = new sql.Request(transaction);
 
-        supplierLinkRequest.input(
-          "productId",
-          sql.BigInt,
-          productId,
-        );
-        supplierLinkRequest.input(
-          "supplierId",
-          sql.Int,
-          supplierId,
-        );
+        supplierLinkRequest.input("productId", sql.BigInt, productId);
+        supplierLinkRequest.input("supplierId", sql.Int, supplierId);
 
         await supplierLinkRequest.query(`
           IF EXISTS (
@@ -1256,21 +1202,15 @@ class DailyExchangeController {
       let recalculation;
 
       try {
-        recalculation = await recalculateExchangeCosts(
-          exchangeId,
-        );
+        recalculation = await recalculateExchangeCosts(exchangeId);
       } catch (recalculationError) {
-        console.error(
-          "Add product recalculation failed:",
-          recalculationError,
-        );
+        console.error("Add product recalculation failed:", recalculationError);
 
         return res.status(500).json({
           success: false,
           exchangeSaved: true,
           recalculationFailed: true,
-          message:
-            "تمت إضافة المنتج، لكن فشلت إعادة حساب التكاليف",
+          message: "تمت إضافة المنتج، لكن فشلت إعادة حساب التكاليف",
           error:
             process.env.NODE_ENV !== "production"
               ? recalculationError.message
@@ -1289,19 +1229,14 @@ class DailyExchangeController {
           id: exchangeProductId,
           productId,
 
-          barcode: dbProduct.Barcode
-            ? String(dbProduct.Barcode).trim()
-            : "",
+          barcode: dbProduct.Barcode ? String(dbProduct.Barcode).trim() : "",
 
           itemean: String(dbProduct.Itemean).trim(),
           name: dbProduct.ProductName,
           unit: dbProduct.BaseUnit,
           unitName: dbProduct.BaseUnit,
 
-          type:
-            exchangeType === "BALADI"
-              ? "baladi"
-              : "white",
+          type: exchangeType === "BALADI" ? "baladi" : "white",
 
           productCategory: dbProduct.ProductCategory,
 
@@ -1316,23 +1251,16 @@ class DailyExchangeController {
         try {
           await transaction.rollback();
         } catch (rollbackError) {
-          console.error(
-            "Add product rollback error:",
-            rollbackError.message,
-          );
+          console.error("Add product rollback error:", rollbackError.message);
         }
       }
 
-      console.error(
-        "Add daily exchange product error:",
-        error,
-      );
+      console.error("Add daily exchange product error:", error);
 
       if (error.number === 2627 || error.number === 2601) {
         return res.status(409).json({
           success: false,
-          message:
-            "المنتج أو ارتباطه بالبورصة مسجل بالفعل",
+          message: "المنتج أو ارتباطه بالبورصة مسجل بالفعل",
         });
       }
 
@@ -1340,9 +1268,7 @@ class DailyExchangeController {
         success: false,
         message: "حدث خطأ أثناء إضافة المنتج إلى البورصة",
         error:
-          process.env.NODE_ENV !== "production"
-            ? error.message
-            : undefined,
+          process.env.NODE_ENV !== "production" ? error.message : undefined,
       });
     }
   }
@@ -1361,9 +1287,9 @@ class DailyExchangeController {
       const exchangeProductId = Number(req.params.id);
       const product = req.body.product || {};
 
-      const requestedType = String(
-        product.type || "",
-      ).trim().toLowerCase();
+      const requestedType = String(product.type || "")
+        .trim()
+        .toLowerCase();
 
       const exchangeType =
         requestedType === "white"
@@ -1378,10 +1304,7 @@ class DailyExchangeController {
 
       /* Validation */
 
-      if (
-        !Number.isSafeInteger(exchangeProductId) ||
-        exchangeProductId <= 0
-      ) {
+      if (!Number.isSafeInteger(exchangeProductId) || exchangeProductId <= 0) {
         return res.status(400).json({
           success: false,
           message: "رقم المنتج في البورصة غير صحيح",
@@ -1400,28 +1323,20 @@ class DailyExchangeController {
           rawSuppliers.map((supplier) => {
             const value =
               typeof supplier === "object"
-                ? (
-                    supplier.supplierId ??
-                    supplier.supplier_id ??
-                    supplier.id ??
-                    supplier.code
-                  )
+                ? (supplier.supplierId ??
+                  supplier.supplier_id ??
+                  supplier.id ??
+                  supplier.code)
                 : supplier;
 
             const id = Number(value);
 
-            return Number.isSafeInteger(id) && id > 0
-              ? id
-              : NaN;
+            return Number.isSafeInteger(id) && id > 0 ? id : NaN;
           }),
         ),
       ];
 
-      if (
-        supplierIds.some(
-          (id) => !Number.isSafeInteger(id),
-        )
-      ) {
+      if (supplierIds.some((id) => !Number.isSafeInteger(id))) {
         return res.status(400).json({
           success: false,
           message: "يوجد رقم مورد غير صحيح",
@@ -1435,19 +1350,13 @@ class DailyExchangeController {
       if (supplierIds.length) {
         const supplierRequest = pool.request();
 
-        const supplierParameters = supplierIds.map(
-          (id, index) => {
-            const parameterName = `supplier${index}`;
+        const supplierParameters = supplierIds.map((id, index) => {
+          const parameterName = `supplier${index}`;
 
-            supplierRequest.input(
-              parameterName,
-              sql.Int,
-              id,
-            );
+          supplierRequest.input(parameterName, sql.Int, id);
 
-            return `@${parameterName}`;
-          },
-        );
+          return `@${parameterName}`;
+        });
 
         const suppliersResult = await supplierRequest.query(`
           SELECT
@@ -1464,9 +1373,7 @@ class DailyExchangeController {
           suppliers.map((row) => Number(row.SupplierId)),
         );
 
-        const invalidIds = supplierIds.filter(
-          (id) => !foundIds.has(id),
-        );
+        const invalidIds = supplierIds.filter((id) => !foundIds.has(id));
 
         if (invalidIds.length) {
           return res.status(400).json({
@@ -1488,11 +1395,7 @@ class DailyExchangeController {
 
       const linkRequest = new sql.Request(transaction);
 
-      linkRequest.input(
-        "exchangeProductId",
-        sql.BigInt,
-        exchangeProductId,
-      );
+      linkRequest.input("exchangeProductId", sql.BigInt, exchangeProductId);
 
       const linkResult = await linkRequest.query(`
         SELECT
@@ -1513,28 +1416,16 @@ class DailyExchangeController {
         });
       }
 
-      const productId = Number(
-        linkResult.recordset[0].ProductId,
-      );
+      const productId = Number(linkResult.recordset[0].ProductId);
 
-      const exchangeId = Number(
-        linkResult.recordset[0].ExchangeId,
-      );
+      const exchangeId = Number(linkResult.recordset[0].ExchangeId);
 
       /* 2. Update exchange type */
 
       const updateRequest = new sql.Request(transaction);
 
-      updateRequest.input(
-        "exchangeProductId",
-        sql.BigInt,
-        exchangeProductId,
-      );
-      updateRequest.input(
-        "exchangeType",
-        sql.VarChar(10),
-        exchangeType,
-      );
+      updateRequest.input("exchangeProductId", sql.BigInt, exchangeProductId);
+      updateRequest.input("exchangeType", sql.VarChar(10), exchangeType);
 
       await updateRequest.query(`
         UPDATE dbo.DailyExchangeProducts
@@ -1546,11 +1437,7 @@ class DailyExchangeController {
 
       const deactivateRequest = new sql.Request(transaction);
 
-      deactivateRequest.input(
-        "productId",
-        sql.BigInt,
-        productId,
-      );
+      deactivateRequest.input("productId", sql.BigInt, productId);
 
       if (supplierIds.length) {
         const supplierParameters = supplierIds.map(
@@ -1558,11 +1445,7 @@ class DailyExchangeController {
         );
 
         supplierIds.forEach((id, index) => {
-          deactivateRequest.input(
-            `supplier${index}`,
-            sql.Int,
-            id,
-          );
+          deactivateRequest.input(`supplier${index}`, sql.Int, id);
         });
 
         await deactivateRequest.query(`
@@ -1582,20 +1465,10 @@ class DailyExchangeController {
       /* 4. Insert or reactivate selected suppliers */
 
       for (const supplierId of supplierIds) {
-        const supplierLinkRequest = new sql.Request(
-          transaction,
-        );
+        const supplierLinkRequest = new sql.Request(transaction);
 
-        supplierLinkRequest.input(
-          "productId",
-          sql.BigInt,
-          productId,
-        );
-        supplierLinkRequest.input(
-          "supplierId",
-          sql.Int,
-          supplierId,
-        );
+        supplierLinkRequest.input("productId", sql.BigInt, productId);
+        supplierLinkRequest.input("supplierId", sql.Int, supplierId);
 
         await supplierLinkRequest.query(`
           IF EXISTS (
@@ -1634,11 +1507,7 @@ class DailyExchangeController {
 
       const resultRequest = new sql.Request(transaction);
 
-      resultRequest.input(
-        "exchangeProductId",
-        sql.BigInt,
-        exchangeProductId,
-      );
+      resultRequest.input("exchangeProductId", sql.BigInt, exchangeProductId);
 
       const result = await resultRequest.query(`
         SELECT
@@ -1659,9 +1528,7 @@ class DailyExchangeController {
       const row = result.recordset?.[0];
 
       if (!row) {
-        throw new Error(
-          "تعذر استرجاع المنتج بعد التعديل",
-        );
+        throw new Error("تعذر استرجاع المنتج بعد التعديل");
       }
 
       /* Commit */
@@ -1674,9 +1541,7 @@ class DailyExchangeController {
       let recalculation;
 
       try {
-        recalculation = await recalculateExchangeCosts(
-          exchangeId,
-        );
+        recalculation = await recalculateExchangeCosts(exchangeId);
       } catch (recalculationError) {
         console.error(
           "Update product recalculation failed:",
@@ -1687,8 +1552,7 @@ class DailyExchangeController {
           success: false,
           exchangeSaved: true,
           recalculationFailed: true,
-          message:
-            "تم تعديل المنتج والموردين، لكن فشلت إعادة حساب التكاليف",
+          message: "تم تعديل المنتج والموردين، لكن فشلت إعادة حساب التكاليف",
           error:
             process.env.NODE_ENV !== "production"
               ? recalculationError.message
@@ -1710,10 +1574,7 @@ class DailyExchangeController {
           unit: row.BaseUnit,
           unitName: row.BaseUnit,
 
-          type:
-            row.ExchangeType === "BALADI"
-              ? "baladi"
-              : "white",
+          type: row.ExchangeType === "BALADI" ? "baladi" : "white",
 
           productCategory: row.ProductCategory,
 
@@ -1735,18 +1596,13 @@ class DailyExchangeController {
         }
       }
 
-      console.error(
-        "Update daily exchange product error:",
-        error,
-      );
+      console.error("Update daily exchange product error:", error);
 
       return res.status(500).json({
         success: false,
         message: "حدث خطأ أثناء تعديل المنتج في البورصة",
         error:
-          process.env.NODE_ENV !== "production"
-            ? error.message
-            : undefined,
+          process.env.NODE_ENV !== "production" ? error.message : undefined,
       });
     }
   }
@@ -1762,10 +1618,7 @@ class DailyExchangeController {
     try {
       const productId = Number(req.params.id);
 
-      if (
-        !Number.isSafeInteger(productId) ||
-        productId <= 0
-      ) {
+      if (!Number.isSafeInteger(productId) || productId <= 0) {
         return res.status(400).json({
           success: false,
           message: "معرّف المنتج غير صحيح.",
@@ -1802,17 +1655,10 @@ class DailyExchangeController {
         });
       }
 
-      const exchangeId = Number(
-        exchangeResult.recordset[0].ExchangeId,
-      );
+      const exchangeId = Number(exchangeResult.recordset[0].ExchangeId);
 
-      if (
-        !Number.isSafeInteger(exchangeId) ||
-        exchangeId <= 0
-      ) {
-        throw new Error(
-          "تعذر تحديد رقم البورصة المرتبط بالمنتج",
-        );
+      if (!Number.isSafeInteger(exchangeId) || exchangeId <= 0) {
+        throw new Error("تعذر تحديد رقم البورصة المرتبط بالمنتج");
       }
 
       /* 2. Delete Product From Exchange */
@@ -1824,8 +1670,7 @@ class DailyExchangeController {
         SELECT @@ROWCOUNT AS DeletedCount;
       `);
 
-      const deletedCount =
-        deleteResult.recordsets?.[0]?.[0]?.DeletedCount ?? 0;
+      const deletedCount = deleteResult.recordsets?.[0]?.[0]?.DeletedCount ?? 0;
 
       if (deletedCount === 0) {
         await transaction.rollback();
@@ -1847,9 +1692,7 @@ class DailyExchangeController {
       let recalculation;
 
       try {
-        recalculation = await recalculateExchangeCosts(
-          exchangeId,
-        );
+        recalculation = await recalculateExchangeCosts(exchangeId);
       } catch (recalculationError) {
         console.error(
           "Delete product recalculation failed:",
@@ -1872,8 +1715,7 @@ class DailyExchangeController {
       return res.status(200).json({
         success: true,
         productDeleted: true,
-        message:
-          "تم حذف المنتج من البورصة وإعادة حساب التكاليف بنجاح.",
+        message: "تم حذف المنتج من البورصة وإعادة حساب التكاليف بنجاح.",
         recalculation,
       });
     } catch (error) {
@@ -1888,18 +1730,13 @@ class DailyExchangeController {
         }
       }
 
-      console.error(
-        "Delete Daily Exchange Product Error:",
-        error,
-      );
+      console.error("Delete Daily Exchange Product Error:", error);
 
       return res.status(500).json({
         success: false,
         message: "حدث خطأ أثناء حذف المنتج.",
         error:
-          process.env.NODE_ENV !== "production"
-            ? error.message
-            : undefined,
+          process.env.NODE_ENV !== "production" ? error.message : undefined,
       });
     }
   }

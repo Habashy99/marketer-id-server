@@ -58,7 +58,6 @@ const sendError = (res, error, message) => {
   });
 };
 
-
 const normalizeIngredient = (item = {}) => {
   const toNullableText = (value, maxLength = null) => {
     if (value === null || value === undefined || String(value).trim() === "") {
@@ -107,9 +106,7 @@ const normalizeIngredient = (item = {}) => {
         (item.isPoultry ? "POULTRY" : "RAW_MATERIAL"),
     ).toUpperCase(),
 
-    exchangeType: toText(
-      item.exchangeType ?? item.poultryType,
-    ).toUpperCase(),
+    exchangeType: toText(item.exchangeType ?? item.poultryType).toUpperCase(),
 
     supplierId: toNullableNumber(item.supplierId),
 
@@ -144,7 +141,6 @@ const normalizeIngredient = (item = {}) => {
     notes: toText(item.notes),
   };
 };
-
 
 const getCategory = (value) => {
   const category = toText(value).toUpperCase();
@@ -219,7 +215,6 @@ const getSupplierName = (supplierNames, supplierId) =>
 /* Resolve Manufactured Product From Retail                                  */
 /* -------------------------------------------------------------------------- */
 
-
 const resolveManufacturedRetailProduct = async (
   retailPool,
   scaleCode,
@@ -237,8 +232,7 @@ const resolveManufacturedRetailProduct = async (
     .request()
     .input("scaleCode", sql.VarChar(100), code || null)
     .input("itemean", sql.VarChar(100), itemean || null)
-    .input("barcode", sql.VarChar(100), barcode || null)
-    .query(`
+    .input("barcode", sql.VarChar(100), barcode || null).query(`
       SELECT TOP (1)
         i.itemean,
 
@@ -489,17 +483,9 @@ const resolveBaseProduct = async (retailPool, baseProductId) => {
 /* Recipe Details                                                             */
 /* -------------------------------------------------------------------------- */
 
-
-const getRecipeIngredients = async (
-  managementPool,
-  retailPool,
-  recipeId,
-) => {
+const getRecipeIngredients = async (managementPool, retailPool, recipeId) => {
   const [ingredientsResult, snapshotsResult] = await Promise.all([
-    managementPool
-      .request()
-      .input("recipeId", sql.BigInt, recipeId)
-      .query(`
+    managementPool.request().input("recipeId", sql.BigInt, recipeId).query(`
         SELECT
           ri.Id AS id,
           ri.RecipeId AS recipeId,
@@ -543,10 +529,7 @@ const getRecipeIngredients = async (
         ORDER BY ri.SortOrder, ri.Id;
       `),
 
-    managementPool
-      .request()
-      .input("recipeId", sql.BigInt, recipeId)
-      .query(`
+    managementPool.request().input("recipeId", sql.BigInt, recipeId).query(`
         SELECT
           ci.ComponentProductId AS costProductId,
           ci.SupplierId AS supplierId,
@@ -577,18 +560,18 @@ const getRecipeIngredients = async (
     snapshots.set(key, row);
   }
 
-const supplierIds = [
-  ...new Set(
-    ingredientsResult.recordset
-      .map((item) => item.supplierId)
-      .filter((id) => id !== null && id !== undefined)
-      .map(Number),
-  ),
-];
+  const supplierIds = [
+    ...new Set(
+      ingredientsResult.recordset
+        .map((item) => item.supplierId)
+        .filter((id) => id !== null && id !== undefined)
+        .map(Number),
+    ),
+  ];
 
-const supplierNames = supplierIds.length
-  ? await getSupplierNames(retailPool, supplierIds)
-  : new Map();
+  const supplierNames = supplierIds.length
+    ? await getSupplierNames(retailPool, supplierIds)
+    : new Map();
 
   return ingredientsResult.recordset.map((item) => {
     const key = `${item.costProductId}:${item.supplierId ?? ""}`;
@@ -613,20 +596,13 @@ const supplierNames = supplierIds.length
       unit: item.unit || "KG",
 
       supplierId: toNullableNumber(item.supplierId),
-      supplierName: getSupplierName(
-        supplierNames,
-        item.supplierId,
-      ),
+      supplierName: getSupplierName(supplierNames, item.supplierId),
 
       // نقرأ التكلفة المحفوظة في الوصفة أولًا،
       // ونستخدم آخر Snapshot كقيمة احتياطية.
-      unitPrice: toNumber(
-        item.unitPrice ?? snapshot.unitPrice,
-      ),
+      unitPrice: toNumber(item.unitPrice ?? snapshot.unitPrice),
 
-      totalCost: toNumber(
-        item.totalCost ?? snapshot.totalCost,
-      ),
+      totalCost: toNumber(item.totalCost ?? snapshot.totalCost),
 
       priceUnit: snapshot.unit || item.unit,
 
@@ -644,8 +620,7 @@ const supplierNames = supplierIds.length
       quantityKg: toNullableNumber(item.quantityKg),
 
       priceSource:
-        item.priceSource ||
-        (item.supplierId ? "SUPPLIER" : "CATALOG"),
+        item.priceSource || (item.supplierId ? "SUPPLIER" : "CATALOG"),
 
       costDate: item.ingredientCostDate
         ? formatDate(item.ingredientCostDate)
@@ -665,11 +640,9 @@ const supplierNames = supplierIds.length
   });
 };
 
-
 /* -------------------------------------------------------------------------- */
 /* Batch Recipe Details For Products List                                     */
 /* -------------------------------------------------------------------------- */
-
 
 const getRecipeIngredientsBatch = async (
   managementPool,
@@ -678,17 +651,11 @@ const getRecipeIngredientsBatch = async (
 ) => {
   const ids = [
     ...new Set(
-      recipeIds
-        .map(Number)
-        .filter(
-          (id) => Number.isInteger(id) && id > 0,
-        ),
+      recipeIds.map(Number).filter((id) => Number.isInteger(id) && id > 0),
     ),
   ];
 
-  const output = new Map(
-    ids.map((id) => [id, []]),
-  );
+  const output = new Map(ids.map((id) => [id, []]));
 
   if (!ids.length) return output;
 
@@ -702,11 +669,7 @@ const getRecipeIngredientsBatch = async (
   const snapshotRequest = managementPool.request();
 
   const snapshotInClause = ids.map((id, index) => {
-    snapshotRequest.input(
-      `snapshotRecipe${index}`,
-      sql.BigInt,
-      id,
-    );
+    snapshotRequest.input(`snapshotRecipe${index}`, sql.BigInt, id);
 
     return `@snapshotRecipe${index}`;
   });
@@ -801,42 +764,29 @@ const getRecipeIngredientsBatch = async (
 
     const key = `${row.costProductId}:${row.supplierId ?? ""}`;
 
-    snapshotsByRecipe
-      .get(recipeId)
-      .set(key, row);
+    snapshotsByRecipe.get(recipeId).set(key, row);
   }
 
   const supplierIds = [
     ...new Set(
       ingredientsResult.recordset
         .map((row) => Number(row.supplierId))
-        .filter(
-          (id) => Number.isInteger(id) && id > 0,
-        ),
+        .filter((id) => Number.isInteger(id) && id > 0),
     ),
   ];
 
-  const supplierNames = await getSupplierNames(
-    retailPool,
-    supplierIds,
-  );
+  const supplierNames = await getSupplierNames(retailPool, supplierIds);
 
   for (const item of ingredientsResult.recordset) {
     const recipeId = Number(item.recipeId);
 
-    const snapshotKey =
-      `${item.costProductId}:${item.supplierId ?? ""}`;
+    const snapshotKey = `${item.costProductId}:${item.supplierId ?? ""}`;
 
-    const snapshot =
-      snapshotsByRecipe.get(recipeId)?.get(snapshotKey) || {};
+    const snapshot = snapshotsByRecipe.get(recipeId)?.get(snapshotKey) || {};
 
-    const exchangeType = toText(
-      item.exchangeType,
-    ).toUpperCase();
+    const exchangeType = toText(item.exchangeType).toUpperCase();
 
-    const category = toText(
-      item.productCategory,
-    ).toUpperCase();
+    const category = toText(item.productCategory).toUpperCase();
 
     const isPoultry =
       item.isPoultry !== null && item.isPoultry !== undefined
@@ -855,18 +805,11 @@ const getRecipeIngredientsBatch = async (
       unit: item.unit || "KG",
 
       supplierId: toNullableNumber(item.supplierId),
-      supplierName: getSupplierName(
-        supplierNames,
-        item.supplierId,
-      ),
+      supplierName: getSupplierName(supplierNames, item.supplierId),
 
-      unitPrice: toNumber(
-        item.unitPrice ?? snapshot.unitPrice,
-      ),
+      unitPrice: toNumber(item.unitPrice ?? snapshot.unitPrice),
 
-      totalCost: toNumber(
-        item.totalCost ?? snapshot.totalCost,
-      ),
+      totalCost: toNumber(item.totalCost ?? snapshot.totalCost),
 
       priceUnit: snapshot.unit || item.unit,
 
@@ -884,8 +827,7 @@ const getRecipeIngredientsBatch = async (
       quantityKg: toNullableNumber(item.quantityKg),
 
       priceSource:
-        item.priceSource ||
-        (item.supplierId ? "SUPPLIER" : "CATALOG"),
+        item.priceSource || (item.supplierId ? "SUPPLIER" : "CATALOG"),
 
       costDate: item.ingredientCostDate
         ? formatDate(item.ingredientCostDate)
@@ -906,7 +848,6 @@ const getRecipeIngredientsBatch = async (
 
   return output;
 };
-
 
 /* -------------------------------------------------------------------------- */
 /* Batch Base Products Lookup                                                 */
@@ -1106,7 +1047,21 @@ class ManufacturingCostController {
 static async getProductByBarcode(req, res) {
   try {
     const pool = await getRetailPool();
+
+    // =========================================================
+    // 0. تجهيز قيمة البحث
+    // =========================================================
+
     const search = toText(req.params.barcode);
+
+    const isScaleCode = /^\d{1,5}$/.test(search);
+
+    // مثال:
+    // 10320 => 23103200000
+    // 12345 => 23123450000
+    const normalizedSearch = isScaleCode
+      ? `23${search.padStart(5, "0")}00000`
+      : search;
 
     if (!search) {
       return res.status(400).json({
@@ -1122,7 +1077,8 @@ static async getProductByBarcode(req, res) {
     const result = await pool
       .request()
       .input("search", sql.NVarChar(250), search)
-      .input("prefix", sql.NVarChar(251), `${search}%`)
+      .input("normalizedSearch", sql.NVarChar(250), normalizedSearch)
+      .input("prefix", sql.NVarChar(251), `${normalizedSearch}%`)
       .query(`
         ;WITH SearchResults AS (
 
@@ -1132,6 +1088,7 @@ static async getProductByBarcode(req, res) {
             0 AS Priority
           FROM dbo.sys_item i
           WHERE i.itemean = @search
+             OR i.itemean = @normalizedSearch
 
           UNION ALL
 
@@ -1140,7 +1097,9 @@ static async getProductByBarcode(req, res) {
             iu.itemean,
             1 AS Priority
           FROM dbo.sys_item_units iu
-          WHERE iu.barcode = @search
+          WHERE
+            iu.barcode = @normalizedSearch
+            OR iu.barcode = @search
 
           UNION ALL
 
@@ -1150,7 +1109,8 @@ static async getProductByBarcode(req, res) {
             2 AS Priority
           FROM dbo.sys_item_scales sc
           WHERE
-            sc.barcode = @search
+            sc.barcode = @normalizedSearch
+            OR sc.barcode = @search
             OR CONVERT(VARCHAR(50), sc.scale_id) = @search
 
           UNION ALL
@@ -1224,6 +1184,7 @@ static async getProductByBarcode(req, res) {
         .request()
         .input("itemean", sql.VarChar(50), item.itemean)
         .input("search", sql.NVarChar(250), search)
+        .input("normalizedSearch", sql.NVarChar(250), normalizedSearch)
         .query(`
           SELECT
             iu.itemean,
@@ -1247,7 +1208,8 @@ static async getProductByBarcode(req, res) {
           WHERE
             iu.itemean = @itemean
             AND (
-              iu.barcode = @search
+              iu.barcode = @normalizedSearch
+              OR iu.barcode = @search
               OR @search = @itemean
 
               OR EXISTS (
@@ -1258,7 +1220,8 @@ static async getProductByBarcode(req, res) {
                   AND sc.unit = iu.unit
                   AND sc.barcode = iu.barcode
                   AND (
-                    sc.barcode = @search
+                    sc.barcode = @normalizedSearch
+                    OR sc.barcode = @search
                     OR CONVERT(VARCHAR(50), sc.scale_id) = @search
                   )
               )
@@ -1268,7 +1231,10 @@ static async getProductByBarcode(req, res) {
                 FROM dbo.sys_item_units exactUnit
                 WHERE
                   exactUnit.itemean = @itemean
-                  AND exactUnit.barcode = @search
+                  AND (
+                    exactUnit.barcode = @normalizedSearch
+                    OR exactUnit.barcode = @search
+                  )
               )
             )
 
@@ -1284,7 +1250,9 @@ static async getProductByBarcode(req, res) {
             unit,
             barcode,
             scale_id
+
           FROM dbo.sys_item_scales
+
           WHERE itemean = @itemean;
         `),
     ]);
@@ -1300,6 +1268,7 @@ static async getProductByBarcode(req, res) {
       scales.find(
         (scale) =>
           toText(scale.scale_id) === search ||
+          toText(scale.barcode) === normalizedSearch ||
           toText(scale.barcode) === search,
       ) || {};
 
@@ -1314,7 +1283,9 @@ static async getProductByBarcode(req, res) {
           ),
       ) ||
       units.find(
-        (unit) => toText(unit.barcode) === search,
+        (unit) =>
+          toText(unit.barcode) === normalizedSearch ||
+          toText(unit.barcode) === search,
       ) ||
       units[0] ||
       {};
@@ -1366,8 +1337,7 @@ static async getProductByBarcode(req, res) {
     }
 
     // =========================================================
-    // 6. جلب التكلفة الحالية للمنتج الأساسي من جداول التكلفة
-    //    مع الإبقاء على سعر Retail كقيمة احتياطية عند عدم وجود تكلفة.
+    // 6. جلب التكلفة الحالية للمنتج الأساسي
     // =========================================================
 
     const currentCostResult = await pool
@@ -1385,8 +1355,11 @@ static async getProductByBarcode(req, res) {
           SELECT TOP (1)
             pcc.UnitCost,
             pcc.EffectiveDate
+
           FROM dbo.ProductCurrentCosts pcc
+
           WHERE pcc.ProductId = cp.Id
+
           ORDER BY
             pcc.EffectiveDate DESC,
             pcc.Id DESC
@@ -1416,6 +1389,7 @@ static async getProductByBarcode(req, res) {
       `);
 
     const currentCost = currentCostResult.recordset?.[0] || null;
+
     const savedUnitCost = toNullableNumber(currentCost?.UnitCost);
 
     // =========================================================
@@ -1452,7 +1426,9 @@ static async getProductByBarcode(req, res) {
           savedUnitCost !== null
             ? savedUnitCost
             : toNumber(selectedUnit.costprice),
+
         retailprice: toNumber(selectedUnit.retailprice),
+
         costDate: currentCost?.EffectiveDate
           ? formatDate(currentCost.EffectiveDate)
           : null,
@@ -1471,6 +1447,7 @@ static async getProductByBarcode(req, res) {
     );
   }
 }
+
 
   /* ------------------------------------------------------------------------ */
   /* Search Manufacturing Materials                                           */
@@ -2121,404 +2098,352 @@ static async getProductByBarcode(req, res) {
   /* Create / Update Manufactured Product                                     */
   /* ------------------------------------------------------------------------ */
 
-static async saveManufacturedProduct(req, res) {
-  let transaction = null;
-  let transactionStarted = false;
+  static async saveManufacturedProduct(req, res) {
+    let transaction = null;
+    let transactionStarted = false;
 
-  const nullableText = (value) => {
-    const text = toText(value);
-    return text ? text : null;
-  };
+    const nullableText = (value) => {
+      const text = toText(value);
+      return text ? text : null;
+    };
 
-  const nullableNumber = (value) => {
-    if (value === null || value === undefined || value === "") {
-      return null;
-    }
+    const nullableNumber = (value) => {
+      if (value === null || value === undefined || value === "") {
+        return null;
+      }
 
-    const number = Number(value);
-    return Number.isFinite(number) ? number : null;
-  };
+      const number = Number(value);
+      return Number.isFinite(number) ? number : null;
+    };
 
-  const nullableBoolean = (value) => {
-    if (value === null || value === undefined || value === "") {
-      return null;
-    }
+    const nullableBoolean = (value) => {
+      if (value === null || value === undefined || value === "") {
+        return null;
+      }
 
-    if (typeof value === "boolean") return value;
+      if (typeof value === "boolean") return value;
 
-    return (
-      value === 1 ||
-      value === "1" ||
-      value === "true"
-    );
-  };
+      return value === 1 || value === "1" || value === "true";
+    };
 
-  try {
-    const pool = await getManagementPool();
-    const retailPool = await getRetailPool();
+    try {
+      const pool = await getManagementPool();
+      const retailPool = await getRetailPool();
 
-    transaction = new sql.Transaction(pool);
+      transaction = new sql.Transaction(pool);
 
-    const body = req.body || {};
+      const body = req.body || {};
 
-    /* ====================================================================== */
-    /* 1. Product Identifiers                                                 */
-    /* ====================================================================== */
+      /* ====================================================================== */
+      /* 1. Product Identifiers                                                 */
+      /* ====================================================================== */
 
-    const productCode = toText(body.productCode);
-    const submittedBarcode = toText(body.barcode);
-    const submittedItemean = toText(body.itemean);
+      const productCode = toText(body.productCode);
+      const submittedBarcode = toText(body.barcode);
+      const submittedItemean = toText(body.itemean);
 
-    const retailProduct = await resolveManufacturedRetailProduct(
-      retailPool,
-      productCode,
-      {
-        itemean: submittedItemean,
-        barcode: submittedBarcode,
-      },
-    );
-
-    const canonicalProductName = retailProduct.name;
-    const canonicalProductCode = retailProduct.productCode;
-
-    const canonicalProductBarcode =
-      retailProduct.barcode || submittedBarcode;
-
-    const canonicalProductItemean = retailProduct.itemean;
-
-    /* ====================================================================== */
-    /* 2. Base Product Data                                                   */
-    /* ====================================================================== */
-
-    const baseProductId = toText(
-      body.baseProductId ??
-        body.base_product_id ??
-        body.baseProduct?.id ??
-        body.baseProduct?.itemean ??
-        body.baseProduct?.Itemean ??
-        body.base_product?.id ??
-        body.base_product?.itemean ??
-        body.base_product?.Itemean,
-    );
-
-    let baseProductBarcode = toText(
-      body.baseProductBarcode ??
-        body.base_product_barcode ??
-        body.baseProduct?.barcode ??
-        body.baseProduct?.Barcode ??
-        body.base_product?.barcode ??
-        body.base_product?.Barcode,
-    );
-
-    let baseProductItemean = toText(
-      body.baseProductItemean ??
-        body.base_product_itemean ??
-        body.baseProduct?.itemean ??
-        body.baseProduct?.Itemean ??
-        body.base_product?.itemean ??
-        body.base_product?.Itemean,
-    );
-
-    let baseProductName = toText(
-      body.baseProductName ??
-        body.base_product_name ??
-        body.baseProduct?.name ??
-        body.baseProduct?.a_name ??
-        body.base_product?.name ??
-        body.base_product?.a_name,
-    );
-
-    if (baseProductId) {
-      const resolvedBaseProduct = await resolveBaseProduct(
+      const retailProduct = await resolveManufacturedRetailProduct(
         retailPool,
-        baseProductId,
+        productCode,
+        {
+          itemean: submittedItemean,
+          barcode: submittedBarcode,
+        },
       );
 
-      baseProductItemean =
-        resolvedBaseProduct.baseProductItemean;
+      const canonicalProductName = retailProduct.name;
+      const canonicalProductCode = retailProduct.productCode;
 
-      baseProductBarcode =
-        resolvedBaseProduct.baseProductBarcode ||
-        baseProductBarcode;
+      const canonicalProductBarcode = retailProduct.barcode || submittedBarcode;
 
-      baseProductName =
-        resolvedBaseProduct.baseProductName ||
-        baseProductName;
-    } else if (baseProductItemean || baseProductBarcode) {
-      const resolvedBaseProduct = await resolveBaseProduct(
-        retailPool,
-        baseProductItemean || baseProductBarcode,
+      const canonicalProductItemean = retailProduct.itemean;
+
+      /* ====================================================================== */
+      /* 2. Base Product Data                                                   */
+      /* ====================================================================== */
+
+      const baseProductId = toText(
+        body.baseProductId ??
+          body.base_product_id ??
+          body.baseProduct?.id ??
+          body.baseProduct?.itemean ??
+          body.baseProduct?.Itemean ??
+          body.base_product?.id ??
+          body.base_product?.itemean ??
+          body.base_product?.Itemean,
       );
 
-      baseProductItemean =
-        resolvedBaseProduct.baseProductItemean;
+      let baseProductBarcode = toText(
+        body.baseProductBarcode ??
+          body.base_product_barcode ??
+          body.baseProduct?.barcode ??
+          body.baseProduct?.Barcode ??
+          body.base_product?.barcode ??
+          body.base_product?.Barcode,
+      );
 
-      baseProductBarcode =
-        resolvedBaseProduct.baseProductBarcode ||
-        baseProductBarcode;
+      let baseProductItemean = toText(
+        body.baseProductItemean ??
+          body.base_product_itemean ??
+          body.baseProduct?.itemean ??
+          body.baseProduct?.Itemean ??
+          body.base_product?.itemean ??
+          body.base_product?.Itemean,
+      );
 
-      baseProductName =
-        resolvedBaseProduct.baseProductName ||
-        baseProductName;
-    }
+      let baseProductName = toText(
+        body.baseProductName ??
+          body.base_product_name ??
+          body.baseProduct?.name ??
+          body.baseProduct?.a_name ??
+          body.base_product?.name ??
+          body.base_product?.a_name,
+      );
 
-    /* ====================================================================== */
-    /* 3. Date, Ingredients and Editing                                       */
-    /* ====================================================================== */
+      if (baseProductId) {
+        const resolvedBaseProduct = await resolveBaseProduct(
+          retailPool,
+          baseProductId,
+        );
 
-    const costDate = toText(
-      body.costDate ?? body.effectiveDate,
-    );
+        baseProductItemean = resolvedBaseProduct.baseProductItemean;
 
-const rawIngredients = Array.isArray(body.ingredients)
-  ? body.ingredients
-  : [];
-const ingredients = rawIngredients.map((item) => ({
-  ...normalizeIngredient(item),
+        baseProductBarcode =
+          resolvedBaseProduct.baseProductBarcode || baseProductBarcode;
 
-  // الاحتفاظ ببيانات العبوة القادمة من React
-  calculationType:
-    item.calculationType ?? item.calculation_type ?? null,
+        baseProductName =
+          resolvedBaseProduct.baseProductName || baseProductName;
+      } else if (baseProductItemean || baseProductBarcode) {
+        const resolvedBaseProduct = await resolveBaseProduct(
+          retailPool,
+          baseProductItemean || baseProductBarcode,
+        );
 
-  packageSize:
-    item.packageSize ?? item.package_size ?? null,
+        baseProductItemean = resolvedBaseProduct.baseProductItemean;
 
-  packageUnit:
-    item.packageUnit ?? item.package_unit ?? null,
+        baseProductBarcode =
+          resolvedBaseProduct.baseProductBarcode || baseProductBarcode;
 
-  pieceMode:
-    item.pieceMode ?? item.piece_mode ?? null,
+        baseProductName =
+          resolvedBaseProduct.baseProductName || baseProductName;
+      }
 
-  packagePieces:
-    item.packagePieces ?? item.package_pieces ?? null,
+      /* ====================================================================== */
+      /* 3. Date, Ingredients and Editing                                       */
+      /* ====================================================================== */
 
-  pieceWeight:
-    item.pieceWeight ?? item.piece_weight ?? null,
+      const costDate = toText(body.costDate ?? body.effectiveDate);
 
-  pieceWeightUnit:
-    item.pieceWeightUnit ?? item.piece_weight_unit ?? null,
+      const rawIngredients = Array.isArray(body.ingredients)
+        ? body.ingredients
+        : [];
+      const ingredients = rawIngredients.map((item) => ({
+        ...normalizeIngredient(item),
 
-  quantityKg:
-    item.quantityKg ?? item.quantity_kg ?? null,
+        // الاحتفاظ ببيانات العبوة القادمة من React
+        calculationType: item.calculationType ?? item.calculation_type ?? null,
 
-  totalCost:
-    item.totalCost ?? item.total_cost ?? null,
+        packageSize: item.packageSize ?? item.package_size ?? null,
 
-  priceSource:
-    item.priceSource ?? item.price_source ?? null,
+        packageUnit: item.packageUnit ?? item.package_unit ?? null,
 
-  costDate:
-    item.costDate ?? item.ingredientCostDate ?? item.cost_date ?? null,
+        pieceMode: item.pieceMode ?? item.piece_mode ?? null,
 
-  isPoultry:
-    item.isPoultry ?? item.is_poultry ?? false,
-}));
+        packagePieces: item.packagePieces ?? item.package_pieces ?? null,
 
+        pieceWeight: item.pieceWeight ?? item.piece_weight ?? null,
 
-    const editingId = Number(req.params.id || body.id || 0);
-    const isEditing = editingId > 0;
+        pieceWeightUnit: item.pieceWeightUnit ?? item.piece_weight_unit ?? null,
 
-    /* ====================================================================== */
-    /* 4. Validation                                                          */
-    /* ====================================================================== */
+        quantityKg: item.quantityKg ?? item.quantity_kg ?? null,
 
-    if (!canonicalProductName) {
-      return res.status(400).json({
-        success: false,
-        message:
-          "لم يتم العثور على اسم المنتج في قاعدة بيانات Retail",
-      });
-    }
+        totalCost: item.totalCost ?? item.total_cost ?? null,
 
-    if (!canonicalProductItemean) {
-      return res.status(400).json({
-        success: false,
-        message:
-          "لم يتم العثور على Itemean الخاص بالمنتج في Retail",
-      });
-    }
+        priceSource: item.priceSource ?? item.price_source ?? null,
 
-    if (
-      !costDate ||
-      !/^\d{4}-\d{2}-\d{2}$/.test(costDate) ||
-      Number.isNaN(Date.parse(`${costDate}T00:00:00`))
-    ) {
-      return res.status(400).json({
-        success: false,
-        message: "تاريخ حساب التكلفة غير صحيح",
-      });
-    }
+        costDate:
+          item.costDate ?? item.ingredientCostDate ?? item.cost_date ?? null,
 
-    if (!ingredients.length) {
-      return res.status(400).json({
-        success: false,
-        message: "أضف مكونًا واحدًا على الأقل قبل الحفظ",
-      });
-    }
+        isPoultry: item.isPoultry ?? item.is_poultry ?? false,
+      }));
 
-    for (const item of ingredients) {
-      if (!item.name && !item.componentProductId) {
+      const editingId = Number(req.params.id || body.id || 0);
+      const isEditing = editingId > 0;
+
+      /* ====================================================================== */
+      /* 4. Validation                                                          */
+      /* ====================================================================== */
+
+      if (!canonicalProductName) {
         return res.status(400).json({
           success: false,
-          message: "يوجد مكون بدون اسم",
+          message: "لم يتم العثور على اسم المنتج في قاعدة بيانات Retail",
+        });
+      }
+
+      if (!canonicalProductItemean) {
+        return res.status(400).json({
+          success: false,
+          message: "لم يتم العثور على Itemean الخاص بالمنتج في Retail",
         });
       }
 
       if (
-        item.quantity <= 0 ||
-        item.totalCost < 0
+        !costDate ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(costDate) ||
+        Number.isNaN(Date.parse(`${costDate}T00:00:00`))
       ) {
         return res.status(400).json({
           success: false,
-          message: `راجع الكمية والتكلفة للمكون: ${
-            item.name || "غير معروف"
-          }`,
+          message: "تاريخ حساب التكلفة غير صحيح",
         });
       }
 
-      if (!item.unit) {
+      if (!ingredients.length) {
         return res.status(400).json({
           success: false,
-          message: `وحدة المكون ${item.name} غير محددة`,
+          message: "أضف مكونًا واحدًا على الأقل قبل الحفظ",
         });
       }
 
-      /*
-       * التحقق من بيانات العبوة للخامات التي تعتمد على سعر العبوة.
-       * لا نفرض بيانات عبوة على الدواجن أو الوصفات القديمة.
-       */
-
-      const calculationType = toText(
-        item.calculationType,
-      ).toLowerCase();
-
-      if (
-        !item.isPoultry &&
-        calculationType === "weight" &&
-        toNumber(item.unitPrice) > 0
-      ) {
-        if (
-          toNumber(item.packageSize) <= 0 ||
-          !toText(item.packageUnit)
-        ) {
+      for (const item of ingredients) {
+        if (!item.name && !item.componentProductId) {
           return res.status(400).json({
             success: false,
-            message: `حدد وزن أو حجم العبوة ووحدتها للمكون: ${item.name}`,
+            message: "يوجد مكون بدون اسم",
           });
+        }
+
+        if (item.quantity <= 0 || item.totalCost < 0) {
+          return res.status(400).json({
+            success: false,
+            message: `راجع الكمية والتكلفة للمكون: ${item.name || "غير معروف"}`,
+          });
+        }
+
+        if (!item.unit) {
+          return res.status(400).json({
+            success: false,
+            message: `وحدة المكون ${item.name} غير محددة`,
+          });
+        }
+
+        /*
+         * التحقق من بيانات العبوة للخامات التي تعتمد على سعر العبوة.
+         * لا نفرض بيانات عبوة على الدواجن أو الوصفات القديمة.
+         */
+
+        const calculationType = toText(item.calculationType).toLowerCase();
+
+        if (
+          !item.isPoultry &&
+          calculationType === "weight" &&
+          toNumber(item.unitPrice) > 0
+        ) {
+          if (toNumber(item.packageSize) <= 0 || !toText(item.packageUnit)) {
+            return res.status(400).json({
+              success: false,
+              message: `حدد وزن أو حجم العبوة ووحدتها للمكون: ${item.name}`,
+            });
+          }
+        }
+
+        if (
+          !item.isPoultry &&
+          calculationType === "volume" &&
+          toNumber(item.unitPrice) > 0
+        ) {
+          if (toNumber(item.packageSize) <= 0 || !toText(item.packageUnit)) {
+            return res.status(400).json({
+              success: false,
+              message: `حدد حجم العبوة ووحدته للمكون: ${item.name}`,
+            });
+          }
+        }
+
+        if (
+          !item.isPoultry &&
+          calculationType === "piece" &&
+          toNumber(item.unitPrice) > 0
+        ) {
+          if (toNumber(item.packagePieces) <= 0) {
+            return res.status(400).json({
+              success: false,
+              message: `حدد عدد القطع في العبوة للمكون: ${item.name}`,
+            });
+          }
+
+          const pieceMode = toText(item.pieceMode).toLowerCase();
+
+          if (
+            pieceMode === "weight" &&
+            (toNumber(item.pieceWeight) <= 0 || !toText(item.pieceWeightUnit))
+          ) {
+            return res.status(400).json({
+              success: false,
+              message: `حدد وزن القطعة ووحدته للمكون: ${item.name}`,
+            });
+          }
+
+          if (pieceMode !== "weight" && pieceMode !== "count") {
+            return res.status(400).json({
+              success: false,
+              message: `طريقة حساب القطع غير صحيحة للمكون: ${item.name}`,
+            });
+          }
         }
       }
 
-      if (
-        !item.isPoultry &&
-        calculationType === "volume" &&
-        toNumber(item.unitPrice) > 0
-      ) {
-        if (
-          toNumber(item.packageSize) <= 0 ||
-          !toText(item.packageUnit)
-        ) {
-          return res.status(400).json({
-            success: false,
-            message: `حدد حجم العبوة ووحدته للمكون: ${item.name}`,
-          });
-        }
-      }
+      /* ====================================================================== */
+      /* 5. Calculate Product Cost                                              */
+      /* ====================================================================== */
 
-      if (
-        !item.isPoultry &&
-        calculationType === "piece" &&
-        toNumber(item.unitPrice) > 0
-      ) {
-        if (toNumber(item.packagePieces) <= 0) {
-          return res.status(400).json({
-            success: false,
-            message: `حدد عدد القطع في العبوة للمكون: ${item.name}`,
-          });
-        }
-
-        const pieceMode = toText(item.pieceMode).toLowerCase();
-
-        if (
-          pieceMode === "weight" &&
-          (
-            toNumber(item.pieceWeight) <= 0 ||
-            !toText(item.pieceWeightUnit)
-          )
-        ) {
-          return res.status(400).json({
-            success: false,
-            message: `حدد وزن القطعة ووحدته للمكون: ${item.name}`,
-          });
-        }
-
-        if (
-          pieceMode !== "weight" &&
-          pieceMode !== "count"
-        ) {
-          return res.status(400).json({
-            success: false,
-            message: `طريقة حساب القطع غير صحيحة للمكون: ${item.name}`,
-          });
-        }
-      }
-    }
-
-    /* ====================================================================== */
-    /* 5. Calculate Product Cost                                              */
-    /* ====================================================================== */
-
-    const totalCost = ingredients.reduce(
-      (sum, item) => sum + toNumber(item.totalCost),
-      0,
-    );
-
-    const totalQuantity = toNumber(
-      body.totalQuantityKg ?? body.outputQuantity,
-      ingredients.reduce(
-        (sum, item) => sum + toNumber(item.quantity),
+      const totalCost = ingredients.reduce(
+        (sum, item) => sum + toNumber(item.totalCost),
         0,
-      ),
-    );
+      );
 
-    if (totalQuantity <= 0) {
-      return res.status(400).json({
-        success: false,
-        message:
-          "إجمالي كمية الإنتاج يجب أن تكون أكبر من صفر",
-      });
-    }
+      const totalQuantity = toNumber(
+        body.totalQuantityKg ?? body.outputQuantity,
+        ingredients.reduce((sum, item) => sum + toNumber(item.quantity), 0),
+      );
 
-    if (totalCost <= 0) {
-      return res.status(400).json({
-        success: false,
-        message:
-          "إجمالي تكلفة المكونات يجب أن يكون أكبر من صفر",
-      });
-    }
+      if (totalQuantity <= 0) {
+        return res.status(400).json({
+          success: false,
+          message: "إجمالي كمية الإنتاج يجب أن تكون أكبر من صفر",
+        });
+      }
 
-    const unitCost = totalCost / totalQuantity;
+      if (totalCost <= 0) {
+        return res.status(400).json({
+          success: false,
+          message: "إجمالي تكلفة المكونات يجب أن يكون أكبر من صفر",
+        });
+      }
 
-    const legacyProfitMargin = 0;
-    const legacySellingPrice = unitCost;
+      const unitCost = totalCost / totalQuantity;
 
-    /* ====================================================================== */
-    /* 6. Start Transaction                                                   */
-    /* ====================================================================== */
+      const legacyProfitMargin = 0;
+      const legacySellingPrice = unitCost;
 
-    await transaction.begin();
-    transactionStarted = true;
+      /* ====================================================================== */
+      /* 6. Start Transaction                                                   */
+      /* ====================================================================== */
 
-    let productId;
+      await transaction.begin();
+      transactionStarted = true;
 
-    /* ====================================================================== */
-    /* 7. Existing Product / New Product                                      */
-    /* ====================================================================== */
+      let productId;
 
-    if (isEditing) {
-      const existing = await transaction
-        .request()
-        .input("id", sql.BigInt, editingId)
-        .query(`
+      /* ====================================================================== */
+      /* 7. Existing Product / New Product                                      */
+      /* ====================================================================== */
+
+      if (isEditing) {
+        const existing = await transaction
+          .request()
+          .input("id", sql.BigInt, editingId).query(`
           SELECT Id
           FROM dbo.CostProducts WITH (UPDLOCK, HOLDLOCK)
           WHERE Id = @id
@@ -2526,23 +2451,16 @@ const ingredients = rawIngredients.map((item) => ({
             AND IsActive = 1;
         `);
 
-      if (!existing.recordset.length) {
-        throw new Error(
-          "المنتج المصنع المطلوب تعديله غير موجود",
-        );
-      }
+        if (!existing.recordset.length) {
+          throw new Error("المنتج المصنع المطلوب تعديله غير موجود");
+        }
 
-      productId = existing.recordset[0].Id;
+        productId = existing.recordset[0].Id;
 
-      const duplicateManufactured = await transaction
-        .request()
-        .input(
-          "itemean",
-          sql.VarChar(100),
-          canonicalProductItemean,
-        )
-        .input("id", sql.BigInt, editingId)
-        .query(`
+        const duplicateManufactured = await transaction
+          .request()
+          .input("itemean", sql.VarChar(100), canonicalProductItemean)
+          .input("id", sql.BigInt, editingId).query(`
           SELECT TOP (1) Id
           FROM dbo.CostProducts WITH (UPDLOCK, HOLDLOCK)
           WHERE NULLIF(LTRIM(RTRIM(Itemean)), '') IS NOT NULL
@@ -2551,46 +2469,29 @@ const ingredients = rawIngredients.map((item) => ({
             AND Id <> @id;
         `);
 
-      if (duplicateManufactured.recordset.length) {
-        throw new Error(
-          `رقم Itemean مستخدم بالفعل في منتج مصنع آخر: ${canonicalProductItemean}`,
-        );
-      }
+        if (duplicateManufactured.recordset.length) {
+          throw new Error(
+            `رقم Itemean مستخدم بالفعل في منتج مصنع آخر: ${canonicalProductItemean}`,
+          );
+        }
 
-      await transaction
-        .request()
-        .input("id", sql.BigInt, productId)
-        .input(
-          "name",
-          sql.NVarChar(250),
-          canonicalProductName,
-        )
-        .input(
-          "productCode",
-          sql.NVarChar(100),
-          canonicalProductCode || null,
-        )
-        .input(
-          "barcode",
-          sql.VarChar(100),
-          canonicalProductBarcode || null,
-        )
-        .input(
-          "itemean",
-          sql.VarChar(100),
-          canonicalProductItemean || null,
-        )
-        .input(
-          "baseProductBarcode",
-          sql.VarChar(100),
-          baseProductBarcode || null,
-        )
-        .input(
-          "baseProductItemean",
-          sql.VarChar(100),
-          baseProductItemean || null,
-        )
-        .query(`
+        await transaction
+          .request()
+          .input("id", sql.BigInt, productId)
+          .input("name", sql.NVarChar(250), canonicalProductName)
+          .input("productCode", sql.NVarChar(100), canonicalProductCode || null)
+          .input("barcode", sql.VarChar(100), canonicalProductBarcode || null)
+          .input("itemean", sql.VarChar(100), canonicalProductItemean || null)
+          .input(
+            "baseProductBarcode",
+            sql.VarChar(100),
+            baseProductBarcode || null,
+          )
+          .input(
+            "baseProductItemean",
+            sql.VarChar(100),
+            baseProductItemean || null,
+          ).query(`
           UPDATE dbo.CostProducts
           SET
             ProductCode = @productCode,
@@ -2602,15 +2503,10 @@ const ingredients = rawIngredients.map((item) => ({
             UpdatedAt = SYSDATETIME()
           WHERE Id = @id;
         `);
-    } else {
-      const existingManufactured = await transaction
-        .request()
-        .input(
-          "itemean",
-          sql.VarChar(100),
-          canonicalProductItemean,
-        )
-        .query(`
+      } else {
+        const existingManufactured = await transaction
+          .request()
+          .input("itemean", sql.VarChar(100), canonicalProductItemean).query(`
           SELECT TOP (1)
             Id,
             ProductCategory,
@@ -2622,45 +2518,28 @@ const ingredients = rawIngredients.map((item) => ({
             AND ProductCategory = 'MANUFACTURED';
         `);
 
-      if (existingManufactured.recordset.length) {
-        throw new Error(
-          `رقم Itemean الخاص بالمنتج المصنع مسجل بالفعل في قاعدة البيانات: ${canonicalProductItemean}`,
-        );
-      }
+        if (existingManufactured.recordset.length) {
+          throw new Error(
+            `رقم Itemean الخاص بالمنتج المصنع مسجل بالفعل في قاعدة البيانات: ${canonicalProductItemean}`,
+          );
+        }
 
-      const insertedProduct = await transaction
-        .request()
-        .input(
-          "name",
-          sql.NVarChar(250),
-          canonicalProductName,
-        )
-        .input(
-          "productCode",
-          sql.NVarChar(100),
-          canonicalProductCode || null,
-        )
-        .input(
-          "barcode",
-          sql.VarChar(100),
-          canonicalProductBarcode || null,
-        )
-        .input(
-          "itemean",
-          sql.VarChar(100),
-          canonicalProductItemean || null,
-        )
-        .input(
-          "baseProductBarcode",
-          sql.VarChar(100),
-          baseProductBarcode || null,
-        )
-        .input(
-          "baseProductItemean",
-          sql.VarChar(100),
-          baseProductItemean || null,
-        )
-        .query(`
+        const insertedProduct = await transaction
+          .request()
+          .input("name", sql.NVarChar(250), canonicalProductName)
+          .input("productCode", sql.NVarChar(100), canonicalProductCode || null)
+          .input("barcode", sql.VarChar(100), canonicalProductBarcode || null)
+          .input("itemean", sql.VarChar(100), canonicalProductItemean || null)
+          .input(
+            "baseProductBarcode",
+            sql.VarChar(100),
+            baseProductBarcode || null,
+          )
+          .input(
+            "baseProductItemean",
+            sql.VarChar(100),
+            baseProductItemean || null,
+          ).query(`
           INSERT INTO dbo.CostProducts (
             ProductCode,
             Itemean,
@@ -2686,17 +2565,16 @@ const ingredients = rawIngredients.map((item) => ({
           );
         `);
 
-      productId = insertedProduct.recordset[0].Id;
-    }
+        productId = insertedProduct.recordset[0].Id;
+      }
 
-    /* ====================================================================== */
-    /* 8. Get Existing Recipe                                                 */
-    /* ====================================================================== */
+      /* ====================================================================== */
+      /* 8. Get Existing Recipe                                                 */
+      /* ====================================================================== */
 
-    const previousRecipeResult = await transaction
-      .request()
-      .input("productId", sql.BigInt, productId)
-      .query(`
+      const previousRecipeResult = await transaction
+        .request()
+        .input("productId", sql.BigInt, productId).query(`
         SELECT TOP (1)
           Id,
           VersionNumber,
@@ -2709,13 +2587,11 @@ const ingredients = rawIngredients.map((item) => ({
           Id DESC;
       `);
 
-    const existingRecipe =
-      previousRecipeResult.recordset[0] || null;
+      const existingRecipe = previousRecipeResult.recordset[0] || null;
 
-    const previousCurrentCost = await transaction
-      .request()
-      .input("productId", sql.BigInt, productId)
-      .query(`
+      const previousCurrentCost = await transaction
+        .request()
+        .input("productId", sql.BigInt, productId).query(`
         SELECT TOP (1)
           Id,
           UnitCost
@@ -2724,71 +2600,51 @@ const ingredients = rawIngredients.map((item) => ({
         ORDER BY EffectiveDate DESC, Id DESC;
       `);
 
-    const previousUnitCost =
-      previousCurrentCost.recordset[0]?.UnitCost ?? null;
+      const previousUnitCost =
+        previousCurrentCost.recordset[0]?.UnitCost ?? null;
 
-    const previousLegacySellingPrice = previousUnitCost;
+      const previousLegacySellingPrice = previousUnitCost;
 
-    /* ====================================================================== */
-    /* 9. Resolve Components                                                  */
-    /* ====================================================================== */
+      /* ====================================================================== */
+      /* 9. Resolve Components                                                  */
+      /* ====================================================================== */
 
-    const resolvedIngredients = [];
+      const resolvedIngredients = [];
 
-    for (
-      let index = 0;
-      index < ingredients.length;
-      index += 1
-    ) {
-      const item = ingredients[index];
+      for (let index = 0; index < ingredients.length; index += 1) {
+        const item = ingredients[index];
 
-      const componentProductId =
-        await ManufacturingCostController.resolveComponentProduct(
-          transaction,
-          item,
-        );
+        const componentProductId =
+          await ManufacturingCostController.resolveComponentProduct(
+            transaction,
+            item,
+          );
 
-      resolvedIngredients.push({
-        ...item,
-        componentProductId,
-        sortOrder: index,
-      });
-    }
+        resolvedIngredients.push({
+          ...item,
+          componentProductId,
+          sortOrder: index,
+        });
+      }
 
-    /* ====================================================================== */
-    /* 10. Update Existing Recipe OR Create First Recipe                     */
-    /* ====================================================================== */
+      /* ====================================================================== */
+      /* 10. Update Existing Recipe OR Create First Recipe                     */
+      /* ====================================================================== */
 
-    let recipeId;
-    let recipeVersion;
+      let recipeId;
+      let recipeVersion;
 
-    if (existingRecipe) {
-      recipeId = existingRecipe.Id;
-      recipeVersion = toNumber(
-        existingRecipe.VersionNumber,
-        1,
-      );
+      if (existingRecipe) {
+        recipeId = existingRecipe.Id;
+        recipeVersion = toNumber(existingRecipe.VersionNumber, 1);
 
-      await transaction
-        .request()
-        .input("recipeId", sql.BigInt, recipeId)
-        .input("effectiveDate", sql.Date, costDate)
-        .input(
-          "outputQuantity",
-          sql.Decimal(18, 3),
-          totalQuantity,
-        )
-        .input(
-          "outputUnit",
-          sql.VarChar(20),
-          body.outputUnit || "KG",
-        )
-        .input(
-          "notes",
-          sql.NVarChar(1000),
-          body.notes || null,
-        )
-        .query(`
+        await transaction
+          .request()
+          .input("recipeId", sql.BigInt, recipeId)
+          .input("effectiveDate", sql.Date, costDate)
+          .input("outputQuantity", sql.Decimal(18, 3), totalQuantity)
+          .input("outputUnit", sql.VarChar(20), body.outputUnit || "KG")
+          .input("notes", sql.NVarChar(1000), body.notes || null).query(`
           UPDATE dbo.ProductRecipes
           SET
             EffectiveDate = @effectiveDate,
@@ -2799,11 +2655,10 @@ const ingredients = rawIngredients.map((item) => ({
           WHERE Id = @recipeId;
         `);
 
-      await transaction
-        .request()
-        .input("productId", sql.BigInt, productId)
-        .input("recipeId", sql.BigInt, recipeId)
-        .query(`
+        await transaction
+          .request()
+          .input("productId", sql.BigInt, productId)
+          .input("recipeId", sql.BigInt, recipeId).query(`
           UPDATE dbo.ProductRecipes
           SET IsActive = 0
           WHERE ProductId = @productId
@@ -2811,44 +2666,25 @@ const ingredients = rawIngredients.map((item) => ({
             AND IsActive = 1;
         `);
 
-      /*
-       * استبدال مكونات الوصفة الحالية.
-       * الحذف والإضافة داخل نفس Transaction.
-       */
-      await transaction
-        .request()
-        .input("recipeId", sql.BigInt, recipeId)
-        .query(`
+        /*
+         * استبدال مكونات الوصفة الحالية.
+         * الحذف والإضافة داخل نفس Transaction.
+         */
+        await transaction.request().input("recipeId", sql.BigInt, recipeId)
+          .query(`
           DELETE FROM dbo.ProductRecipeItems
           WHERE RecipeId = @recipeId;
         `);
-    } else {
-      const recipeResult = await transaction
-        .request()
-        .input("productId", sql.BigInt, productId)
-        .input("version", sql.Int, 1)
-        .input("effectiveDate", sql.Date, costDate)
-        .input(
-          "outputQuantity",
-          sql.Decimal(18, 3),
-          totalQuantity,
-        )
-        .input(
-          "outputUnit",
-          sql.VarChar(20),
-          body.outputUnit || "KG",
-        )
-        .input(
-          "notes",
-          sql.NVarChar(1000),
-          body.notes || null,
-        )
-        .input(
-          "createdBy",
-          sql.Int,
-          getUserId(req),
-        )
-        .query(`
+      } else {
+        const recipeResult = await transaction
+          .request()
+          .input("productId", sql.BigInt, productId)
+          .input("version", sql.Int, 1)
+          .input("effectiveDate", sql.Date, costDate)
+          .input("outputQuantity", sql.Decimal(18, 3), totalQuantity)
+          .input("outputUnit", sql.VarChar(20), body.outputUnit || "KG")
+          .input("notes", sql.NVarChar(1000), body.notes || null)
+          .input("createdBy", sql.Int, getUserId(req)).query(`
           INSERT INTO dbo.ProductRecipes (
             ProductId,
             VersionNumber,
@@ -2872,169 +2708,66 @@ const ingredients = rawIngredients.map((item) => ({
           );
         `);
 
-      recipeId = recipeResult.recordset[0].Id;
-      recipeVersion = 1;
-    }
+        recipeId = recipeResult.recordset[0].Id;
+        recipeVersion = 1;
+      }
 
-    /* ====================================================================== */
-    /* 11. Insert Recipe Items INCLUDING PACKAGE DATA                         */
-    /* ====================================================================== */
+      /* ====================================================================== */
+      /* 11. Insert Recipe Items INCLUDING PACKAGE DATA                         */
+      /* ====================================================================== */
 
-    for (const item of resolvedIngredients) {
-      const calculationType = nullableText(
-        item.calculationType,
-      );
+      for (const item of resolvedIngredients) {
+        const calculationType = nullableText(item.calculationType);
 
-      const packageSize = nullableNumber(
-        item.packageSize,
-      );
+        const packageSize = nullableNumber(item.packageSize);
 
-      const packageUnit = nullableText(
-        item.packageUnit,
-      );
+        const packageUnit = nullableText(item.packageUnit);
 
-      const unitPrice = nullableNumber(
-        item.unitPrice,
-      );
+        const unitPrice = nullableNumber(item.unitPrice);
 
-      const pieceMode = nullableText(
-        item.pieceMode,
-      );
+        const pieceMode = nullableText(item.pieceMode);
 
-      const packagePieces = nullableNumber(
-        item.packagePieces,
-      );
+        const packagePieces = nullableNumber(item.packagePieces);
 
-      const pieceWeight = nullableNumber(
-        item.pieceWeight,
-      );
+        const pieceWeight = nullableNumber(item.pieceWeight);
 
-      const pieceWeightUnit = nullableText(
-        item.pieceWeightUnit,
-      );
+        const pieceWeightUnit = nullableText(item.pieceWeightUnit);
 
-      const quantityKg = nullableNumber(
-        item.quantityKg,
-      );
+        const quantityKg = nullableNumber(item.quantityKg);
 
-      const ingredientTotalCost = nullableNumber(
-        item.totalCost,
-      );
+        const ingredientTotalCost = nullableNumber(item.totalCost);
 
-      const priceSource = nullableText(
-        item.priceSource,
-      );
+        const priceSource = nullableText(item.priceSource);
 
-      const ingredientCostDate = toText(
-        item.costDate || costDate,
-      );
+        const ingredientCostDate = toText(item.costDate || costDate);
 
-      const isPoultry = nullableBoolean(
-        item.isPoultry,
-      );
+        const isPoultry = nullableBoolean(item.isPoultry);
 
-      await transaction
-        .request()
-        .input("recipeId", sql.BigInt, recipeId)
-        .input(
-          "componentProductId",
-          sql.BigInt,
-          item.componentProductId,
-        )
-        .input(
-          "quantity",
-          sql.Decimal(18, 6),
-          item.quantity,
-        )
-        .input(
-          "unit",
-          sql.VarChar(20),
-          item.unit,
-        )
-        .input(
-          "supplierId",
-          sql.Int,
-          item.supplierId ?? null,
-        )
-        .input(
-          "sortOrder",
-          sql.Int,
-          item.sortOrder,
-        )
-        .input(
-          "notes",
-          sql.NVarChar(500),
-          item.notes || null,
-        )
+        await transaction
+          .request()
+          .input("recipeId", sql.BigInt, recipeId)
+          .input("componentProductId", sql.BigInt, item.componentProductId)
+          .input("quantity", sql.Decimal(18, 6), item.quantity)
+          .input("unit", sql.VarChar(20), item.unit)
+          .input("supplierId", sql.Int, item.supplierId ?? null)
+          .input("sortOrder", sql.Int, item.sortOrder)
+          .input("notes", sql.NVarChar(500), item.notes || null)
 
-        /* Package calculation fields */
+          /* Package calculation fields */
 
-        .input(
-          "calculationType",
-          sql.VarChar(20),
-          calculationType,
-        )
-        .input(
-          "packageSize",
-          sql.Decimal(18, 6),
-          packageSize,
-        )
-        .input(
-          "packageUnit",
-          sql.VarChar(20),
-          packageUnit,
-        )
-        .input(
-          "unitPrice",
-          sql.Decimal(18, 6),
-          unitPrice,
-        )
-        .input(
-          "pieceMode",
-          sql.VarChar(20),
-          pieceMode,
-        )
-        .input(
-          "packagePieces",
-          sql.Decimal(18, 6),
-          packagePieces,
-        )
-        .input(
-          "pieceWeight",
-          sql.Decimal(18, 6),
-          pieceWeight,
-        )
-        .input(
-          "pieceWeightUnit",
-          sql.VarChar(20),
-          pieceWeightUnit,
-        )
-        .input(
-          "quantityKg",
-          sql.Decimal(18, 6),
-          quantityKg,
-        )
-        .input(
-          "totalCost",
-          sql.Decimal(18, 6),
-          ingredientTotalCost,
-        )
-        .input(
-          "priceSource",
-          sql.NVarChar(100),
-          priceSource,
-        )
-        .input(
-          "costDate",
-          sql.Date,
-          ingredientCostDate || null,
-        )
-        .input(
-          "isPoultry",
-          sql.Bit,
-          isPoultry,
-        )
-        .query(`
+          .input("calculationType", sql.VarChar(20), calculationType)
+          .input("packageSize", sql.Decimal(18, 6), packageSize)
+          .input("packageUnit", sql.VarChar(20), packageUnit)
+          .input("unitPrice", sql.Decimal(18, 6), unitPrice)
+          .input("pieceMode", sql.VarChar(20), pieceMode)
+          .input("packagePieces", sql.Decimal(18, 6), packagePieces)
+          .input("pieceWeight", sql.Decimal(18, 6), pieceWeight)
+          .input("pieceWeightUnit", sql.VarChar(20), pieceWeightUnit)
+          .input("quantityKg", sql.Decimal(18, 6), quantityKg)
+          .input("totalCost", sql.Decimal(18, 6), ingredientTotalCost)
+          .input("priceSource", sql.NVarChar(100), priceSource)
+          .input("costDate", sql.Date, ingredientCostDate || null)
+          .input("isPoultry", sql.Bit, isPoultry).query(`
           INSERT INTO dbo.ProductRecipeItems (
             RecipeId,
             ComponentProductId,
@@ -3082,63 +2815,34 @@ const ingredients = rawIngredients.map((item) => ({
             @isPoultry
           );
         `);
-    }
+      }
 
-    /* ====================================================================== */
-    /* 12. Insert Cost History                                                */
-    /* ====================================================================== */
+      /* ====================================================================== */
+      /* 12. Insert Cost History                                                */
+      /* ====================================================================== */
 
-    const historyResult = await transaction
-      .request()
-      .input("productId", sql.BigInt, productId)
-      .input("recipeId", sql.BigInt, recipeId)
-      .input(
-        "totalCost",
-        sql.Decimal(18, 3),
-        totalCost,
-      )
-      .input(
-        "outputQuantity",
-        sql.Decimal(18, 3),
-        totalQuantity,
-      )
-      .input(
-        "unitCost",
-        sql.Decimal(18, 3),
-        unitCost,
-      )
-      .input(
-        "profitMargin",
-        sql.Decimal(9, 3),
-        legacyProfitMargin,
-      )
-      .input(
-        "sellingPrice",
-        sql.Decimal(18, 3),
-        legacySellingPrice,
-      )
-      .input(
-        "previousUnitCost",
-        sql.Decimal(18, 3),
-        previousUnitCost,
-      )
-      .input(
-        "previousSellingPrice",
-        sql.Decimal(18, 3),
-        previousLegacySellingPrice,
-      )
-      .input("effectiveDate", sql.Date, costDate)
-      .input(
-        "changeReason",
-        sql.VarChar(30),
-        isEditing ? "RECIPE_CHANGED" : "MANUAL",
-      )
-      .input(
-        "createdBy",
-        sql.Int,
-        getUserId(req),
-      )
-      .query(`
+      const historyResult = await transaction
+        .request()
+        .input("productId", sql.BigInt, productId)
+        .input("recipeId", sql.BigInt, recipeId)
+        .input("totalCost", sql.Decimal(18, 3), totalCost)
+        .input("outputQuantity", sql.Decimal(18, 3), totalQuantity)
+        .input("unitCost", sql.Decimal(18, 3), unitCost)
+        .input("profitMargin", sql.Decimal(9, 3), legacyProfitMargin)
+        .input("sellingPrice", sql.Decimal(18, 3), legacySellingPrice)
+        .input("previousUnitCost", sql.Decimal(18, 3), previousUnitCost)
+        .input(
+          "previousSellingPrice",
+          sql.Decimal(18, 3),
+          previousLegacySellingPrice,
+        )
+        .input("effectiveDate", sql.Date, costDate)
+        .input(
+          "changeReason",
+          sql.VarChar(30),
+          isEditing ? "RECIPE_CHANGED" : "MANUAL",
+        )
+        .input("createdBy", sql.Int, getUserId(req)).query(`
         INSERT INTO dbo.ProductCostHistory (
           ProductId,
           RecipeId,
@@ -3170,64 +2874,39 @@ const ingredients = rawIngredients.map((item) => ({
         );
       `);
 
-    const historyId = historyResult.recordset[0].Id;
+      const historyId = historyResult.recordset[0].Id;
 
-    /* ====================================================================== */
-    /* 13. Insert Calculation Snapshots                                       */
-    /* ====================================================================== */
+      /* ====================================================================== */
+      /* 13. Insert Calculation Snapshots                                       */
+      /* ====================================================================== */
 
-    for (const item of resolvedIngredients) {
-      /*
-       * ComponentUnitCost هنا هو تكلفة وحدة الاستخدام،
-       * وليس سعر العبوة بالكامل.
-       *
-       * مثال:
-       * سعر العبوة = 26.05
-       * وزن العبوة = 60 جرام
-       * الاستخدام = 50 جرام
-       * إجمالي تكلفة الاستخدام = 21.708
-       * تكلفة الجرام المستخدم = 21.708 / 50
-       */
+      for (const item of resolvedIngredients) {
+        /*
+         * ComponentUnitCost هنا هو تكلفة وحدة الاستخدام،
+         * وليس سعر العبوة بالكامل.
+         *
+         * مثال:
+         * سعر العبوة = 26.05
+         * وزن العبوة = 60 جرام
+         * الاستخدام = 50 جرام
+         * إجمالي تكلفة الاستخدام = 21.708
+         * تكلفة الجرام المستخدم = 21.708 / 50
+         */
 
-      const usageUnitCost =
-        item.quantity > 0
-          ? toNumber(item.totalCost) / toNumber(item.quantity)
-          : 0;
+        const usageUnitCost =
+          item.quantity > 0
+            ? toNumber(item.totalCost) / toNumber(item.quantity)
+            : 0;
 
-      await transaction
-        .request()
-        .input("historyId", sql.BigInt, historyId)
-        .input(
-          "componentProductId",
-          sql.BigInt,
-          item.componentProductId,
-        )
-        .input(
-          "supplierId",
-          sql.Int,
-          item.supplierId ?? null,
-        )
-        .input(
-          "quantity",
-          sql.Decimal(18, 6),
-          item.quantity,
-        )
-        .input(
-          "unit",
-          sql.VarChar(20),
-          item.unit,
-        )
-        .input(
-          "unitCost",
-          sql.Decimal(18, 3),
-          usageUnitCost,
-        )
-        .input(
-          "totalCost",
-          sql.Decimal(18, 3),
-          item.totalCost,
-        )
-        .query(`
+        await transaction
+          .request()
+          .input("historyId", sql.BigInt, historyId)
+          .input("componentProductId", sql.BigInt, item.componentProductId)
+          .input("supplierId", sql.Int, item.supplierId ?? null)
+          .input("quantity", sql.Decimal(18, 6), item.quantity)
+          .input("unit", sql.VarChar(20), item.unit)
+          .input("unitCost", sql.Decimal(18, 3), usageUnitCost)
+          .input("totalCost", sql.Decimal(18, 3), item.totalCost).query(`
           INSERT INTO dbo.ProductCostCalculationItems (
             ProductCostHistoryId,
             ComponentProductId,
@@ -3247,43 +2926,22 @@ const ingredients = rawIngredients.map((item) => ({
             @totalCost
           );
         `);
-    }
+      }
 
-    /* ====================================================================== */
-    /* 14. Update Current Cost                                                */
-    /* ====================================================================== */
+      /* ====================================================================== */
+      /* 14. Update Current Cost                                                */
+      /* ====================================================================== */
 
-    await transaction
-      .request()
-      .input("productId", sql.BigInt, productId)
-      .input("recipeId", sql.BigInt, recipeId)
-      .input(
-        "totalCost",
-        sql.Decimal(18, 3),
-        totalCost,
-      )
-      .input(
-        "outputQuantity",
-        sql.Decimal(18, 3),
-        totalQuantity,
-      )
-      .input(
-        "unitCost",
-        sql.Decimal(18, 3),
-        unitCost,
-      )
-      .input(
-        "profitMargin",
-        sql.Decimal(9, 3),
-        legacyProfitMargin,
-      )
-      .input(
-        "sellingPrice",
-        sql.Decimal(18, 3),
-        legacySellingPrice,
-      )
-      .input("effectiveDate", sql.Date, costDate)
-      .query(`
+      await transaction
+        .request()
+        .input("productId", sql.BigInt, productId)
+        .input("recipeId", sql.BigInt, recipeId)
+        .input("totalCost", sql.Decimal(18, 3), totalCost)
+        .input("outputQuantity", sql.Decimal(18, 3), totalQuantity)
+        .input("unitCost", sql.Decimal(18, 3), unitCost)
+        .input("profitMargin", sql.Decimal(9, 3), legacyProfitMargin)
+        .input("sellingPrice", sql.Decimal(18, 3), legacySellingPrice)
+        .input("effectiveDate", sql.Date, costDate).query(`
         DECLARE @currentCostId BIGINT;
 
         SELECT TOP (1)
@@ -3331,92 +2989,85 @@ const ingredients = rawIngredients.map((item) => ({
         END;
       `);
 
-    /* ====================================================================== */
-    /* 15. Commit                                                             */
-    /* ====================================================================== */
+      /* ====================================================================== */
+      /* 15. Commit                                                             */
+      /* ====================================================================== */
 
-    await transaction.commit();
-    transactionStarted = false;
+      await transaction.commit();
+      transactionStarted = false;
 
-    return res.status(isEditing ? 200 : 201).json({
-      success: true,
+      return res.status(isEditing ? 200 : 201).json({
+        success: true,
 
-      message: isEditing
-        ? "تم تحديث المنتج والوصفة الحالية بنجاح"
-        : "تم حفظ المنتج المصنع وتكلفته بنجاح",
+        message: isEditing
+          ? "تم تحديث المنتج والوصفة الحالية بنجاح"
+          : "تم حفظ المنتج المصنع وتكلفته بنجاح",
 
-      product: {
-        id: Number(productId),
+        product: {
+          id: Number(productId),
 
-        productCode: canonicalProductCode,
-        barcode: canonicalProductBarcode,
-        itemean: canonicalProductItemean,
+          productCode: canonicalProductCode,
+          barcode: canonicalProductBarcode,
+          itemean: canonicalProductItemean,
 
-        baseProductId:
-          baseProductItemean || baseProductId,
+          baseProductId: baseProductItemean || baseProductId,
 
-        baseProductName,
-        baseProductBarcode,
-        baseProductItemean,
+          baseProductName,
+          baseProductBarcode,
+          baseProductItemean,
 
-        recipeId: Number(recipeId),
-        versionNumber: recipeVersion,
+          recipeId: Number(recipeId),
+          versionNumber: recipeVersion,
 
-        name: canonicalProductName,
-        costDate,
+          name: canonicalProductName,
+          costDate,
 
-        totalQuantityKg: totalQuantity,
-        totalCost,
-        costPerKg: unitCost,
+          totalQuantityKg: totalQuantity,
+          totalCost,
+          costPerKg: unitCost,
 
-        ingredientCount: ingredients.length,
-        ingredientsCount: ingredients.length,
-      },
-    });
-  } catch (error) {
-    if (transactionStarted && transaction) {
-      try {
-        await transaction.rollback();
-      } catch (rollbackError) {
-        console.error(
-          "Manufacturing transaction rollback:",
-          rollbackError,
-        );
+          ingredientCount: ingredients.length,
+          ingredientsCount: ingredients.length,
+        },
+      });
+    } catch (error) {
+      if (transactionStarted && transaction) {
+        try {
+          await transaction.rollback();
+        } catch (rollbackError) {
+          console.error("Manufacturing transaction rollback:", rollbackError);
+        }
       }
+
+      console.error("saveManufacturedProduct:", error);
+
+      const isValidationError =
+        error.message?.includes("غير موجودة") ||
+        error.message?.includes("غير موجود") ||
+        error.message?.includes("غير صحيح") ||
+        error.message?.includes("غير محدد") ||
+        error.message?.includes("بدون اسم") ||
+        error.message?.includes("تصنيف المكون") ||
+        error.message?.includes("مسجل بالفعل") ||
+        error.message?.includes("مطلوب") ||
+        error.message?.includes("كود الميزان") ||
+        error.message?.includes("Itemean أو Barcode") ||
+        error.message?.includes("حدد وزن") ||
+        error.message?.includes("حدد حجم") ||
+        error.message?.includes("حدد عدد") ||
+        error.message?.includes("طريقة حساب القطع");
+
+      return res.status(isValidationError ? 400 : 500).json({
+        success: false,
+
+        message: error.message || "حدث خطأ أثناء حفظ المنتج المصنع",
+
+        ...(process.env.NODE_ENV !== "production"
+          ? { error: error.message }
+          : {}),
+      });
     }
-
-    console.error("saveManufacturedProduct:", error);
-
-    const isValidationError =
-      error.message?.includes("غير موجودة") ||
-      error.message?.includes("غير موجود") ||
-      error.message?.includes("غير صحيح") ||
-      error.message?.includes("غير محدد") ||
-      error.message?.includes("بدون اسم") ||
-      error.message?.includes("تصنيف المكون") ||
-      error.message?.includes("مسجل بالفعل") ||
-      error.message?.includes("مطلوب") ||
-      error.message?.includes("كود الميزان") ||
-      error.message?.includes("Itemean أو Barcode") ||
-      error.message?.includes("حدد وزن") ||
-      error.message?.includes("حدد حجم") ||
-      error.message?.includes("حدد عدد") ||
-      error.message?.includes("طريقة حساب القطع");
-
-    return res.status(isValidationError ? 400 : 500).json({
-      success: false,
-
-      message:
-        error.message ||
-        "حدث خطأ أثناء حفظ المنتج المصنع",
-
-      ...(process.env.NODE_ENV !== "production"
-        ? { error: error.message }
-        : {}),
-    });
   }
-}
-
 
   /* ------------------------------------------------------------------------ */
   /* Delete Manufactured Product                                              */
@@ -3467,8 +3118,13 @@ const ingredients = rawIngredients.map((item) => ({
   /* Get Shared Data                                                          */
   /* ------------------------------------------------------------------------ */
 
+  /* ------------------------------------------------------------------------ */
+  /* Get Shared Data                                                          */
+  /* ------------------------------------------------------------------------ */
+
   static async getSharedData(req, res) {
     try {
+      // كل الجداول الإدارية موجودة في retail حسب هيكل قاعدة البيانات عندك.
       const db = await getManagementPool();
       const retail = await getRetailPool();
 
@@ -3493,7 +3149,10 @@ const ingredients = rawIngredients.map((item) => ({
           ORDER BY ExchangeDate DESC
         `),
 
-        /* Supplier Factors */
+        /* Supplier Factors
+           BaseAdditionalAmount موجود في SupplierFactorProducts
+           وليس SupplierFactors.
+        */
 
         db.request().query(`
           SELECT
@@ -3501,13 +3160,13 @@ const ingredients = rawIngredients.map((item) => ({
             sf.SupplierId,
             sf.StartDate,
             sf.EndDate,
-            sf.AdditionalAmount,
 
             sfp.ProductId,
             cp.Barcode,
             cp.Itemean,
 
             sfp.BaseFactor,
+            sfp.BaseAdditionalAmount,
             sfp.HighestFactor,
             sfp.ExchangeType
 
@@ -3533,6 +3192,7 @@ const ingredients = rawIngredients.map((item) => ({
             spc.ExchangeId,
             spc.ExchangePrice,
             spc.HighestFactor,
+            spc.AdditionalAmount,
             spc.CostPrice,
             spc.EffectiveDate,
 
@@ -3590,13 +3250,16 @@ const ingredients = rawIngredients.map((item) => ({
             )
         `),
 
-        /* Branch Overrides */
+        /* Branch Overrides
+           AdditionalAmount موجود في SupplierFactorBranchOverrides.
+        */
 
         db.request().query(`
           SELECT
             sfo.SupplierFactorProductId,
             sfo.BranchId,
             sfo.Factor,
+            sfo.AdditionalAmount,
 
             sf.SupplierId,
             sfp.SupplierFactorId,
@@ -3638,16 +3301,23 @@ const ingredients = rawIngredients.map((item) => ({
         `),
       ]);
 
-      /* Supplier Names */
+      /* -------------------------------------------------------------------- */
+      /* Supplier Names                                                       */
+      /* -------------------------------------------------------------------- */
 
       const supplierNames = new Map(
-        supplierRows.recordset.map((row) => [String(row.id), toText(row.name)]),
+        supplierRows.recordset.map((row) => [
+          String(row.id),
+          toText(row.name),
+        ]),
       );
 
       const getSharedSupplierName = (supplierId) =>
         supplierNames.get(String(supplierId)) || `مورد ${supplierId}`;
 
-      /* Exchanges */
+      /* -------------------------------------------------------------------- */
+      /* Exchanges                                                            */
+      /* -------------------------------------------------------------------- */
 
       const exchangeById = new Map();
 
@@ -3667,7 +3337,9 @@ const ingredients = rawIngredients.map((item) => ({
         return exchange;
       });
 
-      /* Supplier Factors */
+      /* -------------------------------------------------------------------- */
+      /* Supplier Factors                                                     */
+      /* -------------------------------------------------------------------- */
 
       const supplierMap = new Map();
 
@@ -3694,9 +3366,11 @@ const ingredients = rawIngredients.map((item) => ({
 
             startDate: formatDate(row.StartDate),
             endDate: formatDate(row.EndDate),
-            additionalAmount: toNumber(row.AdditionalAmount),
 
+            // المبلغ الإضافي أصبح خاصًا بكل منتج.
             productFactors: {},
+            productAdditionalAmounts: {},
+
             overrides: {},
             factorProductIds: {},
             exchangeTypes: {},
@@ -3717,7 +3391,11 @@ const ingredients = rawIngredients.map((item) => ({
         if (!productKey) continue;
 
         period.productFactors[productKey] = toNumber(
-          row.HighestFactor || row.BaseFactor,
+          row.HighestFactor ?? row.BaseFactor,
+        );
+
+        period.productAdditionalAmounts[productKey] = toNumber(
+          row.BaseAdditionalAmount,
         );
 
         period.factorProductIds[productKey] = Number(row.ProductId);
@@ -3728,7 +3406,9 @@ const ingredients = rawIngredients.map((item) => ({
             : "white";
       }
 
-      /* Branch Overrides */
+      /* -------------------------------------------------------------------- */
+      /* Branch Overrides                                                     */
+      /* -------------------------------------------------------------------- */
 
       for (const row of overrideRows.recordset) {
         const supplier = supplierMap.get(String(row.SupplierId));
@@ -3756,12 +3436,15 @@ const ingredients = rawIngredients.map((item) => ({
           period.overrides[productKey] = {};
         }
 
-        period.overrides[productKey][String(row.BranchId)] = toNumber(
-          row.Factor,
-        );
+        period.overrides[productKey][String(row.BranchId)] = {
+          factor: toNumber(row.Factor),
+          additionalAmount: toNumber(row.AdditionalAmount),
+        };
       }
 
-      /* Supplier Stock Prices */
+      /* -------------------------------------------------------------------- */
+      /* Supplier Stock Prices                                                */
+      /* -------------------------------------------------------------------- */
 
       const stockPrices = costRows.recordset.map((row) => {
         const itemean = toText(row.Itemean);
@@ -3772,7 +3455,9 @@ const ingredients = rawIngredients.map((item) => ({
 
           supplierName: getSharedSupplierName(row.SupplierId),
 
-          productId: itemean ? `itemean:${itemean}` : `barcode:${barcode}`,
+          productId: itemean
+            ? `itemean:${itemean}`
+            : `barcode:${barcode}`,
 
           costProductId: Number(row.ProductId),
 
@@ -3780,6 +3465,9 @@ const ingredients = rawIngredients.map((item) => ({
 
           exchangePrice: toNumber(row.ExchangePrice),
           highestFactor: toNumber(row.HighestFactor),
+
+          additionalAmount: toNumber(row.AdditionalAmount),
+
           costPrice: toNumber(row.CostPrice),
 
           effectiveDate: formatDate(row.EffectiveDate),
@@ -3800,10 +3488,13 @@ const ingredients = rawIngredients.map((item) => ({
           exchange.supplierPrices[row.supplierId] = {};
         }
 
-        exchange.supplierPrices[row.supplierId][row.type] = row.exchangePrice;
+        exchange.supplierPrices[row.supplierId][row.type] =
+          row.exchangePrice;
       }
 
-      /* Product Suppliers */
+      /* -------------------------------------------------------------------- */
+      /* Product Suppliers                                                    */
+      /* -------------------------------------------------------------------- */
 
       const productSuppliersMap = new Map();
 
@@ -3824,7 +3515,9 @@ const ingredients = rawIngredients.map((item) => ({
         });
       }
 
-      /* Poultry Products */
+      /* -------------------------------------------------------------------- */
+      /* Poultry Products                                                     */
+      /* -------------------------------------------------------------------- */
 
       const poultryProducts = poultryRows.recordset.map((row) => {
         const itemean = toText(row.Itemean);
@@ -3862,7 +3555,9 @@ const ingredients = rawIngredients.map((item) => ({
         };
       });
 
-      /* Final Response */
+      /* -------------------------------------------------------------------- */
+      /* Final Response                                                       */
+      /* -------------------------------------------------------------------- */
 
       return res.json({
         success: true,

@@ -4,10 +4,7 @@ import { retailPoolPromise, sql } from "../config/db.js";
 const EPSILON = 0.0005;
 
 const toNumber = (value, fallback = 0) => {
-  if (value === null || value === undefined || value === "") {
-    return fallback;
-  }
-
+  if (value === null || value === undefined || value === "") return fallback;
   const number = Number(value);
   return Number.isFinite(number) ? number : fallback;
 };
@@ -34,44 +31,19 @@ const getRequest = (transaction) => new sql.Request(transaction);
 /* -------------------------------------------------------------------------- */
 
 const WEIGHT_UNITS = {
-  جرام: 1,
-  جم: 1,
-  غرام: 1,
-  g: 1,
-  gram: 1,
-  grams: 1,
-
-  كيلو: 1000,
-  كيلوجرام: 1000,
-  كجم: 1000,
-  kg: 1000,
-  kilogram: 1000,
-  kilograms: 1000,
+  جرام: 1, جم: 1, غرام: 1, g: 1, gram: 1, grams: 1,
+  كيلو: 1000, كيلوجرام: 1000, كجم: 1000, kg: 1000,
+  kilogram: 1000, kilograms: 1000,
 };
 
 const VOLUME_UNITS = {
-  مل: 1,
-  مليلتر: 1,
-  ملي: 1,
-  ml: 1,
-  milliliter: 1,
-  milliliters: 1,
-
-  لتر: 1000,
-  l: 1000,
-  liter: 1000,
-  liters: 1000,
+  مل: 1, مليلتر: 1, ملي: 1, ml: 1, milliliter: 1, milliliters: 1,
+  لتر: 1000, l: 1000, liter: 1000, liters: 1000,
 };
 
 const COUNT_UNITS = {
-  قطعة: 1,
-  قطع: 1,
-  حبة: 1,
-  حبات: 1,
-  وحدة: 1,
-  وحدات: 1,
-  piece: 1,
-  pieces: 1,
+  قطعة: 1, قطع: 1, حبة: 1, حبات: 1, وحدة: 1, وحدات: 1,
+  piece: 1, pieces: 1,
 };
 
 const normalizeUnit = (unit) => {
@@ -80,28 +52,17 @@ const normalizeUnit = (unit) => {
   if (WEIGHT_UNITS[value] !== undefined) {
     return { type: "weight", factor: WEIGHT_UNITS[value] };
   }
-
   if (VOLUME_UNITS[value] !== undefined) {
     return { type: "volume", factor: VOLUME_UNITS[value] };
   }
-
   if (COUNT_UNITS[value] !== undefined) {
     return { type: "piece", factor: COUNT_UNITS[value] };
   }
-
   return null;
 };
 
-/**
- * تحويل كمية إلى وحدة مستهدفة من نفس النوع.
- *
- * مثال:
- * 2 كيلو -> 2000 جرام
- * 500 مل -> 0.5 لتر
- */
 const convertQuantity = (quantity, fromUnit, toUnit) => {
   const amount = toNumber(quantity);
-
   if (amount <= 0) return 0;
 
   const from = normalizeUnit(fromUnit);
@@ -109,25 +70,16 @@ const convertQuantity = (quantity, fromUnit, toUnit) => {
 
   if (!from || !to || from.type !== to.type) {
     throw new Error(
-      `لا يمكن تحويل الوحدة ${fromUnit || "غير محددة"} إلى ${
-        toUnit || "غير محددة"
-      }`,
+      `لا يمكن تحويل الوحدة ${fromUnit || "غير محددة"} إلى ${toUnit || "غير محددة"}`,
     );
   }
 
   return (amount * from.factor) / to.factor;
 };
 
-/**
- * تحويل كمية الاستخدام إلى كيلوجرام.
- */
 const quantityToKg = (quantity, unit) => {
   const normalized = normalizeUnit(unit);
-
-  if (!normalized || normalized.type !== "weight") {
-    return null;
-  }
-
+  if (!normalized || normalized.type !== "weight") return null;
   return (toNumber(quantity) * normalized.factor) / 1000;
 };
 
@@ -135,37 +87,25 @@ const quantityToKg = (quantity, unit) => {
 /* Recipe Ingredient Cost                                                     */
 /* -------------------------------------------------------------------------- */
 
-/**
- * حساب تكلفة المكوّن من بيانات العبوة المحفوظة في ProductRecipeItems.
- *
- * لا يتم اعتبار سعر العبوة سعرًا للكيلو أو الجرام مباشرة.
- */
 function calculatePackageIngredientCost(ingredient) {
   const price = toNumber(ingredient.unitPrice);
   const quantity = toNumber(ingredient.quantity);
-
   const calculationType = toText(ingredient.calculationType).toLowerCase();
 
-  if (price <= 0 || quantity <= 0) {
-    return null;
-  }
+  if (price <= 0 || quantity <= 0) return null;
 
-  /* ------------------------------------------------------------------------ */
-  /* Weight                                                                   */
-  /* ------------------------------------------------------------------------ */
-
-  if (calculationType === "weight") {
+  if (calculationType === "weight" || calculationType === "volume") {
     const packageSize = toNumber(ingredient.packageSize);
-
     const packageUnit = normalizeUnit(ingredient.packageUnit);
     const usageUnit = normalizeUnit(ingredient.unit);
+    const expectedType = calculationType;
 
     if (
       packageSize <= 0 ||
       !packageUnit ||
       !usageUnit ||
-      packageUnit.type !== "weight" ||
-      usageUnit.type !== "weight"
+      packageUnit.type !== expectedType ||
+      usageUnit.type !== expectedType
     ) {
       return null;
     }
@@ -174,64 +114,23 @@ function calculatePackageIngredientCost(ingredient) {
     const usageBaseQuantity = quantity * usageUnit.factor;
 
     if (packageBaseQuantity <= 0) return null;
-
     return (price / packageBaseQuantity) * usageBaseQuantity;
   }
-
-  /* ------------------------------------------------------------------------ */
-  /* Volume                                                                   */
-  /* ------------------------------------------------------------------------ */
-
-  if (calculationType === "volume") {
-    const packageSize = toNumber(ingredient.packageSize);
-
-    const packageUnit = normalizeUnit(ingredient.packageUnit);
-    const usageUnit = normalizeUnit(ingredient.unit);
-
-    if (
-      packageSize <= 0 ||
-      !packageUnit ||
-      !usageUnit ||
-      packageUnit.type !== "volume" ||
-      usageUnit.type !== "volume"
-    ) {
-      return null;
-    }
-
-    const packageBaseQuantity = packageSize * packageUnit.factor;
-    const usageBaseQuantity = quantity * usageUnit.factor;
-
-    if (packageBaseQuantity <= 0) return null;
-
-    return (price / packageBaseQuantity) * usageBaseQuantity;
-  }
-
-  /* ------------------------------------------------------------------------ */
-  /* Pieces                                                                   */
-  /* ------------------------------------------------------------------------ */
 
   if (calculationType === "piece") {
     const packagePieces = toNumber(ingredient.packagePieces);
-
     if (packagePieces <= 0) return null;
 
     const pieceMode = toText(ingredient.pieceMode).toLowerCase();
 
-    /* حساب الاستخدام بالعدد */
     if (pieceMode === "count") {
       const usageUnit = normalizeUnit(ingredient.unit);
-
-      if (!usageUnit || usageUnit.type !== "piece") {
-        return null;
-      }
-
+      if (!usageUnit || usageUnit.type !== "piece") return null;
       return (price / packagePieces) * quantity;
     }
 
-    /* حساب الاستخدام بالوزن */
     if (pieceMode === "weight") {
       const pieceWeight = toNumber(ingredient.pieceWeight);
-
       const pieceWeightUnit = normalizeUnit(ingredient.pieceWeightUnit);
       const usageUnit = normalizeUnit(ingredient.unit);
 
@@ -247,60 +146,31 @@ function calculatePackageIngredientCost(ingredient) {
 
       const totalPackageWeight =
         packagePieces * pieceWeight * pieceWeightUnit.factor;
-
       const usedWeight = quantity * usageUnit.factor;
 
       if (totalPackageWeight <= 0) return null;
-
       return (price / totalPackageWeight) * usedWeight;
     }
-
-    return null;
   }
 
   return null;
 }
 
-/**
- * تحديد تكلفة سطر الوصفة.
- *
- * الأولوية:
- * 1. تكلفة الاستخدام المحفوظة في TotalCost.
- * 2. حساب التكلفة من بيانات العبوة.
- *
- * هذه الأولوية خاصة بالمكونات الخام الثابتة فقط.
- */
 function getSavedIngredientCost(ingredient) {
   const savedCost = toNumber(ingredient.totalCost);
-
-  if (savedCost > 0) {
-    return savedCost;
-  }
+  if (savedCost > 0) return savedCost;
 
   const calculatedCost = calculatePackageIngredientCost(ingredient);
 
-  if (
-    calculatedCost !== null &&
+  return calculatedCost !== null &&
     Number.isFinite(calculatedCost) &&
     calculatedCost > 0
-  ) {
-    return calculatedCost;
-  }
-
-  return null;
+    ? calculatedCost
+    : null;
 }
 
-/**
- * الحصول على كمية المكوّن بوحدة تكلفة المنتج الأساسية.
- *
- * مثال:
- * تكلفة المنتج الأساسي محسوبة لكل كيلو.
- * الكمية المستخدمة 500 جرام.
- * الكمية التي تدخل في الحساب = 0.5 كيلو.
- */
 function getIngredientQuantityInBaseUnit(ingredient) {
   const quantityKg = toNumber(ingredient.quantityKg);
-
   const baseUnit = toText(ingredient.baseUnit);
   const unit = toText(ingredient.unit);
 
@@ -308,11 +178,7 @@ function getIngredientQuantityInBaseUnit(ingredient) {
   const usage = normalizeUnit(unit);
 
   if (base && usage && base.type === usage.type) {
-    return convertQuantity(
-      ingredient.quantity,
-      unit,
-      baseUnit,
-    );
+    return convertQuantity(ingredient.quantity, unit, baseUnit);
   }
 
   if (quantityKg > 0 && base?.type === "weight") {
@@ -329,16 +195,12 @@ function getIngredientQuantityInBaseUnit(ingredient) {
 /* -------------------------------------------------------------------------- */
 
 /**
- * يحفظ التكلفة الحالية لكل مورد بشكل مستقل.
+ * حفظ تكلفة كل مورد بصورة مستقلة.
  *
- * SupplierProductCosts:
- * صف واحد لكل ProductId + SupplierId.
+ * المعادلة:
+ * (ExchangePrice + HighestAdditionalAmount) * HighestFactor
  *
- * SupplierProductCostHistory:
- * سجل جديد فقط عند تغير التكلفة الفعلية.
- *
- * معادلة التكلفة:
- * (سعر البورصة + المبلغ الإضافي للمورد) × أعلى معامل
+ * لا يتم استخدام SupplierFactors.AdditionalAmount القديم.
  */
 async function saveSupplierProductCosts(
   transaction,
@@ -384,6 +246,7 @@ async function saveSupplierProductCosts(
           ExchangeId,
           ExchangePrice,
           HighestFactor,
+          AdditionalAmount,
           CostPrice,
           EffectiveDate
         FROM dbo.SupplierProductCosts WITH (UPDLOCK, HOLDLOCK)
@@ -392,10 +255,7 @@ async function saveSupplierProductCosts(
       `);
 
     const current = currentResult.recordset[0] || null;
-
-    const previousCost = current
-      ? toNumber(current.CostPrice)
-      : null;
+    const previousCost = current ? toNumber(current.CostPrice) : null;
 
     const costChanged =
       !current || roundTo(previousCost, 3) !== costPrice;
@@ -405,12 +265,9 @@ async function saveSupplierProductCosts(
     if (current) {
       const exchangeChanged =
         Number(current.ExchangeId) !== Number(exchangeId) ||
-        roundTo(current.ExchangePrice, 3) !==
-          roundTo(exchangePrice, 3);
+        roundTo(current.ExchangePrice, 3) !== roundTo(exchangePrice, 3);
 
-      changeReason = exchangeChanged
-        ? "NEW_EXCHANGE"
-        : "FACTOR_CHANGED";
+      changeReason = exchangeChanged ? "NEW_EXCHANGE" : "FACTOR_CHANGED";
     }
 
     if (costChanged) {
@@ -418,28 +275,17 @@ async function saveSupplierProductCosts(
         .input("productId", sql.BigInt, productId)
         .input("supplierId", sql.Int, supplierId)
         .input("exchangeId", sql.BigInt, exchangeId)
+        .input("exchangePrice", sql.Decimal(18, 3), roundTo(exchangePrice, 3))
+        .input("highestFactor", sql.Decimal(18, 6), highestFactor)
         .input(
-          "exchangePrice",
-          sql.Decimal(18, 3),
-          roundTo(exchangePrice, 3),
+          "additionalAmount",
+          sql.Decimal(18, 4),
+          additionalAmount,
         )
-        .input(
-          "highestFactor",
-          sql.Decimal(18, 6),
-          highestFactor,
-        )
-        .input(
-          "previousCost",
-          sql.Decimal(18, 3),
-          previousCost,
-        )
+        .input("previousCost", sql.Decimal(18, 3), previousCost)
         .input("newCost", sql.Decimal(18, 3), costPrice)
         .input("effectiveDate", sql.Date, effectiveDate)
-        .input(
-          "changeReason",
-          sql.VarChar(30),
-          changeReason,
-        )
+        .input("changeReason", sql.VarChar(30), changeReason)
         .query(`
           INSERT INTO dbo.SupplierProductCostHistory (
             ProductId,
@@ -447,6 +293,7 @@ async function saveSupplierProductCosts(
             ExchangeId,
             ExchangePrice,
             HighestFactor,
+            AdditionalAmount,
             PreviousCost,
             NewCost,
             EffectiveDate,
@@ -459,6 +306,7 @@ async function saveSupplierProductCosts(
             @exchangeId,
             @exchangePrice,
             @highestFactor,
+            @additionalAmount,
             @previousCost,
             @newCost,
             @effectiveDate,
@@ -472,15 +320,12 @@ async function saveSupplierProductCosts(
       await getRequest(transaction)
         .input("id", sql.BigInt, current.Id)
         .input("exchangeId", sql.BigInt, exchangeId)
+        .input("exchangePrice", sql.Decimal(18, 3), roundTo(exchangePrice, 3))
+        .input("highestFactor", sql.Decimal(18, 6), highestFactor)
         .input(
-          "exchangePrice",
-          sql.Decimal(18, 3),
-          roundTo(exchangePrice, 3),
-        )
-        .input(
-          "highestFactor",
-          sql.Decimal(18, 6),
-          highestFactor,
+          "additionalAmount",
+          sql.Decimal(18, 4),
+          additionalAmount,
         )
         .input("costPrice", sql.Decimal(18, 3), costPrice)
         .input("effectiveDate", sql.Date, effectiveDate)
@@ -490,6 +335,7 @@ async function saveSupplierProductCosts(
             ExchangeId = @exchangeId,
             ExchangePrice = @exchangePrice,
             HighestFactor = @highestFactor,
+            AdditionalAmount = @additionalAmount,
             CostPrice = @costPrice,
             EffectiveDate = @effectiveDate,
             UpdatedAt = SYSDATETIME()
@@ -500,15 +346,12 @@ async function saveSupplierProductCosts(
         .input("productId", sql.BigInt, productId)
         .input("supplierId", sql.Int, supplierId)
         .input("exchangeId", sql.BigInt, exchangeId)
+        .input("exchangePrice", sql.Decimal(18, 3), roundTo(exchangePrice, 3))
+        .input("highestFactor", sql.Decimal(18, 6), highestFactor)
         .input(
-          "exchangePrice",
-          sql.Decimal(18, 3),
-          roundTo(exchangePrice, 3),
-        )
-        .input(
-          "highestFactor",
-          sql.Decimal(18, 6),
-          highestFactor,
+          "additionalAmount",
+          sql.Decimal(18, 4),
+          additionalAmount,
         )
         .input("costPrice", sql.Decimal(18, 3), costPrice)
         .input("effectiveDate", sql.Date, effectiveDate)
@@ -519,6 +362,7 @@ async function saveSupplierProductCosts(
             ExchangeId,
             ExchangePrice,
             HighestFactor,
+            AdditionalAmount,
             CostPrice,
             EffectiveDate
           )
@@ -528,6 +372,7 @@ async function saveSupplierProductCosts(
             @exchangeId,
             @exchangePrice,
             @highestFactor,
+            @additionalAmount,
             @costPrice,
             @effectiveDate
           );
@@ -543,10 +388,7 @@ async function saveSupplierProductCosts(
 export async function recalculateExchangeCosts(exchangeId) {
   const numericExchangeId = Number(exchangeId);
 
-  if (
-    !Number.isSafeInteger(numericExchangeId) ||
-    numericExchangeId <= 0
-  ) {
+  if (!Number.isSafeInteger(numericExchangeId) || numericExchangeId <= 0) {
     throw new Error("رقم البورصة غير صحيح لإعادة حساب التكاليف");
   }
 
@@ -556,10 +398,7 @@ export async function recalculateExchangeCosts(exchangeId) {
   await transaction.begin();
 
   try {
-    /* ---------------------------------------------------------------------- */
-    /* 1. Validate triggering exchange                                        */
-    /* ---------------------------------------------------------------------- */
-
+    /* 1. Validate triggering exchange */
     const triggerResult = await getRequest(transaction)
       .input("exchangeId", sql.BigInt, numericExchangeId)
       .query(`
@@ -572,20 +411,13 @@ export async function recalculateExchangeCosts(exchangeId) {
       throw new Error("البورصة غير موجودة لإعادة حساب التكاليف");
     }
 
-    /* ---------------------------------------------------------------------- */
-    /* 2. Get latest exchange                                                  */
-    /* ---------------------------------------------------------------------- */
-
-    const latestExchangeResult = await getRequest(transaction)
-      .query(`
-        SELECT TOP (1)
-          Id,
-          ExchangeDate,
-          WhitePrice,
-          BaladiPrice
-        FROM dbo.DailyExchanges
-        ORDER BY ExchangeDate DESC, Id DESC;
-      `);
+    /* 2. Get latest exchange */
+    const latestExchangeResult = await getRequest(transaction).query(`
+      SELECT TOP (1)
+        Id, ExchangeDate, WhitePrice, BaladiPrice
+      FROM dbo.DailyExchanges
+      ORDER BY ExchangeDate DESC, Id DESC;
+    `);
 
     const exchange = latestExchangeResult.recordset[0];
 
@@ -595,7 +427,6 @@ export async function recalculateExchangeCosts(exchangeId) {
 
     const effectiveDate = dateOnly(exchange.ExchangeDate);
     const sourceExchangeId = Number(exchange.Id);
-
     const whitePrice = toNumber(exchange.WhitePrice);
     const baladiPrice = toNumber(exchange.BaladiPrice);
 
@@ -603,10 +434,7 @@ export async function recalculateExchangeCosts(exchangeId) {
       throw new Error("أسعار البورصة الأخيرة غير صحيحة");
     }
 
-    /* ---------------------------------------------------------------------- */
-    /* 3. Get active poultry products                                          */
-    /* ---------------------------------------------------------------------- */
-
+    /* 3. Get active poultry products */
     const poultryResult = await getRequest(transaction)
       .input("effectiveDate", sql.Date, effectiveDate)
       .query(`
@@ -616,14 +444,10 @@ export async function recalculateExchangeCosts(exchangeId) {
             dep.ExchangeType,
             ROW_NUMBER() OVER (
               PARTITION BY dep.ProductId
-              ORDER BY
-                dx.ExchangeDate DESC,
-                dx.Id DESC,
-                dep.Id DESC
+              ORDER BY dx.ExchangeDate DESC, dx.Id DESC, dep.Id DESC
             ) AS rn
           FROM dbo.DailyExchangeProducts dep
-          INNER JOIN dbo.DailyExchanges dx
-            ON dx.Id = dep.ExchangeId
+          INNER JOIN dbo.DailyExchanges dx ON dx.Id = dep.ExchangeId
           WHERE dx.ExchangeDate <= @effectiveDate
         )
         SELECT
@@ -633,8 +457,7 @@ export async function recalculateExchangeCosts(exchangeId) {
           lpe.ExchangeType
         FROM dbo.CostProducts cp
         INNER JOIN LatestProductExchange lpe
-          ON lpe.ProductId = cp.Id
-         AND lpe.rn = 1
+          ON lpe.ProductId = cp.Id AND lpe.rn = 1
         WHERE cp.ProductCategory = 'POULTRY'
           AND cp.IsActive = 1
         ORDER BY cp.Id;
@@ -644,37 +467,23 @@ export async function recalculateExchangeCosts(exchangeId) {
     const poultryIds = [];
     const skippedProducts = [];
 
-    /* ---------------------------------------------------------------------- */
-    /* 4. Recalculate poultry products                                         */
-    /* ---------------------------------------------------------------------- */
-
+    /* 4. Recalculate poultry products */
     for (const product of poultryResult.recordset) {
       const productId = Number(product.ProductId);
-
-      const exchangeType = String(
-        product.ExchangeType || "WHITE",
-      )
+      const exchangeType = String(product.ExchangeType || "WHITE")
         .trim()
         .toUpperCase();
 
-      if (
-        exchangeType !== "WHITE" &&
-        exchangeType !== "BALADI"
-      ) {
+      if (!["WHITE", "BALADI"].includes(exchangeType)) {
         throw new Error(
           `نوع البورصة غير صحيح للمنتج: ${product.ProductName}`,
         );
       }
 
       const exchangePrice =
-        exchangeType === "BALADI"
-          ? baladiPrice
-          : whitePrice;
+        exchangeType === "BALADI" ? baladiPrice : whitePrice;
 
-      if (
-        !Number.isFinite(exchangePrice) ||
-        exchangePrice <= 0
-      ) {
+      if (!Number.isFinite(exchangePrice) || exchangePrice <= 0) {
         throw new Error(
           `سعر بورصة ${exchangeType} غير صحيح للمنتج: ${product.ProductName}`,
         );
@@ -690,21 +499,16 @@ export async function recalculateExchangeCosts(exchangeId) {
         .query(`
           SELECT
             sf.SupplierId,
-            COALESCE(sf.AdditionalAmount, 0) AS AdditionalAmount,
             sfp.Id AS FactorProductId,
-            COALESCE(
-              NULLIF(sfp.HighestFactor, 0),
-              sfp.BaseFactor
-            ) AS DefaultFactor,
-            MAX(sfo.Factor) AS HighestBranchFactor
+            sfp.BaseFactor,
+            sfp.BaseAdditionalAmount,
+            MAX(sfo.Factor) AS HighestBranchFactor,
+            MAX(sfo.AdditionalAmount) AS HighestBranchAdditionalAmount
           FROM dbo.CostProductSuppliers cps
           INNER JOIN dbo.SupplierFactors sf
             ON sf.SupplierId = cps.SupplierId
            AND sf.StartDate <= @effectiveDate
-           AND (
-             sf.EndDate IS NULL
-             OR sf.EndDate >= @effectiveDate
-           )
+           AND (sf.EndDate IS NULL OR sf.EndDate >= @effectiveDate)
           INNER JOIN dbo.SupplierFactorProducts sfp
             ON sfp.SupplierFactorId = sf.Id
            AND sfp.ProductId = cps.ProductId
@@ -714,10 +518,9 @@ export async function recalculateExchangeCosts(exchangeId) {
             AND cps.IsActive = 1
           GROUP BY
             sf.SupplierId,
-            sf.AdditionalAmount,
             sfp.Id,
             sfp.BaseFactor,
-            sfp.HighestFactor;
+            sfp.BaseAdditionalAmount;
         `);
 
       if (!factorResult.recordset.length) {
@@ -731,48 +534,45 @@ export async function recalculateExchangeCosts(exchangeId) {
         console.warn(
           `Skipping cost recalculation for product ${productId}: ${product.ProductName} - no active supplier factor`,
         );
-
         continue;
       }
 
-      const supplierFactors = factorResult.recordset.map(
-        (row) => {
-          const defaultFactor = toNumber(row.DefaultFactor);
-          const branchFactor = toNumber(
-            row.HighestBranchFactor,
+      const supplierFactors = factorResult.recordset.map((row) => {
+        const baseFactor = toNumber(row.BaseFactor);
+        const branchFactor = toNumber(row.HighestBranchFactor, 0);
+
+        const baseAdditionalAmount = toNumber(
+          row.BaseAdditionalAmount,
+          0,
+        );
+        const branchAdditionalAmount = toNumber(
+          row.HighestBranchAdditionalAmount,
+          0,
+        );
+
+        const highestFactor = Math.max(baseFactor, branchFactor);
+        const additionalAmount = Math.max(
+          baseAdditionalAmount,
+          branchAdditionalAmount,
+        );
+
+        if (
+          !Number.isFinite(additionalAmount) ||
+          additionalAmount < 0
+        ) {
+          throw new Error(
+            `المبلغ الإضافي غير صحيح للمورد رقم ${row.SupplierId}`,
           );
+        }
 
-          const additionalAmount = toNumber(
-            row.AdditionalAmount,
-            0,
-          );
+        return {
+          SupplierId: Number(row.SupplierId),
+          HighestFactor: highestFactor,
+          AdditionalAmount: additionalAmount,
+        };
+      });
 
-          if (
-            !Number.isFinite(additionalAmount) ||
-            additionalAmount < 0
-          ) {
-            throw new Error(
-              `المبلغ الإضافي غير صحيح للمورد رقم ${row.SupplierId}`,
-            );
-          }
-
-          return {
-            SupplierId: Number(row.SupplierId),
-
-            HighestFactor: Math.max(
-              defaultFactor,
-              branchFactor,
-            ),
-
-            AdditionalAmount: additionalAmount,
-          };
-        },
-      );
-
-      /* -------------------------------------------------------------------- */
-      /* Validate supplier factors                                            */
-      /* -------------------------------------------------------------------- */
-
+      /* Validate supplier factors */
       for (const supplier of supplierFactors) {
         if (
           !Number.isFinite(supplier.HighestFactor) ||
@@ -784,21 +584,15 @@ export async function recalculateExchangeCosts(exchangeId) {
         }
       }
 
-      /* -------------------------------------------------------------------- */
-      /* Calculate actual cost for every supplier                             */
-      /* -------------------------------------------------------------------- */
-
-      const supplierCosts = supplierFactors.map(
-        (supplier) => ({
-          ...supplier,
-
-          CostPrice: roundTo(
-            (exchangePrice + supplier.AdditionalAmount) *
-              supplier.HighestFactor,
-            3,
-          ),
-        }),
-      );
+      /* Calculate actual cost for every supplier */
+      const supplierCosts = supplierFactors.map((supplier) => ({
+        ...supplier,
+        CostPrice: roundTo(
+          (exchangePrice + supplier.AdditionalAmount) *
+            supplier.HighestFactor,
+          3,
+        ),
+      }));
 
       if (
         supplierCosts.some(
@@ -813,30 +607,20 @@ export async function recalculateExchangeCosts(exchangeId) {
       }
 
       /*
-       * التكلفة الأساسية للمنتج تكون أعلى تكلفة فعلية بين الموردين.
-       *
-       * لا نستخدم أعلى معامل فقط؛ لأن كل مورد قد يكون له
-       * مبلغ إضافي مختلف.
+       * التكلفة الأساسية هي أعلى تكلفة فعلية بين الموردين،
+       * وليس أعلى معامل فقط.
        */
       const unitCost = Math.max(
-        ...supplierCosts.map(
-          (supplier) => supplier.CostPrice,
-        ),
+        ...supplierCosts.map((supplier) => supplier.CostPrice),
       );
 
-      if (
-        !Number.isFinite(unitCost) ||
-        unitCost <= 0
-      ) {
+      if (!Number.isFinite(unitCost) || unitCost <= 0) {
         throw new Error(
           `تعذر حساب تكلفة المنتج: ${product.ProductName}`,
         );
       }
 
-      /* -------------------------------------------------------------------- */
-      /* Save individual supplier costs                                       */
-      /* -------------------------------------------------------------------- */
-
+      /* Save individual supplier costs */
       await saveSupplierProductCosts(transaction, {
         productId,
         supplierFactors: supplierCosts,
@@ -845,10 +629,7 @@ export async function recalculateExchangeCosts(exchangeId) {
         effectiveDate,
       });
 
-      /* -------------------------------------------------------------------- */
-      /* Save main poultry product cost                                       */
-      /* -------------------------------------------------------------------- */
-
+      /* Save main poultry product cost */
       const costRecord = {
         productId,
         recipeId: null,
@@ -862,15 +643,11 @@ export async function recalculateExchangeCosts(exchangeId) {
       };
 
       await saveEffectiveCost(transaction, costRecord);
-
       calculatedCosts.set(productId, costRecord);
       poultryIds.push(productId);
     }
 
-    /* ---------------------------------------------------------------------- */
-    /* 5. Discover dependent manufactured products                            */
-    /* ---------------------------------------------------------------------- */
-
+    /* 5. Discover dependent manufactured products */
     const affectedProducts = new Map();
     const queue = [...poultryIds];
     const discoveredComponents = new Set(poultryIds);
@@ -933,10 +710,7 @@ export async function recalculateExchangeCosts(exchangeId) {
       }
     }
 
-    /* ---------------------------------------------------------------------- */
-    /* 6. Load recipe ingredients                                              */
-    /* ---------------------------------------------------------------------- */
-
+    /* 6. Load recipe ingredients */
     for (const product of affectedProducts.values()) {
       const recipeResult = await getRequest(transaction)
         .input("recipeId", sql.BigInt, product.recipeId)
@@ -946,7 +720,6 @@ export async function recalculateExchangeCosts(exchangeId) {
             ri.Quantity,
             ri.Unit,
             ri.SupplierId,
-
             ri.CalculationType,
             ri.PackageSize,
             ri.PackageUnit,
@@ -960,11 +733,9 @@ export async function recalculateExchangeCosts(exchangeId) {
             ri.PriceSource,
             ri.CostDate,
             ri.IsPoultry,
-
             component.ProductName,
             component.ProductCategory,
             component.BaseUnit
-
           FROM dbo.ProductRecipeItems ri
           INNER JOIN dbo.CostProducts component
             ON component.Id = ri.ComponentProductId
@@ -972,42 +743,28 @@ export async function recalculateExchangeCosts(exchangeId) {
           ORDER BY ri.SortOrder, ri.Id;
         `);
 
-      product.ingredients = recipeResult.recordset.map(
-        (row) => ({
-          componentProductId: Number(
-            row.ComponentProductId,
-          ),
-
-          quantity: toNumber(row.Quantity),
-          unit: row.Unit,
-
-          supplierId:
-            row.SupplierId == null
-              ? null
-              : Number(row.SupplierId),
-
-          calculationType: row.CalculationType,
-          packageSize: row.PackageSize,
-          packageUnit: row.PackageUnit,
-          unitPrice: row.UnitPrice,
-
-          pieceMode: row.PieceMode,
-          packagePieces: row.PackagePieces,
-          pieceWeight: row.PieceWeight,
-          pieceWeightUnit: row.PieceWeightUnit,
-
-          quantityKg: row.QuantityKg,
-          totalCost: row.TotalCost,
-
-          priceSource: row.PriceSource,
-          costDate: row.CostDate,
-          isPoultry: row.IsPoultry,
-
-          productName: row.ProductName,
-          productCategory: row.ProductCategory,
-          baseUnit: row.BaseUnit,
-        }),
-      );
+      product.ingredients = recipeResult.recordset.map((row) => ({
+        componentProductId: Number(row.ComponentProductId),
+        quantity: toNumber(row.Quantity),
+        unit: row.Unit,
+        supplierId: row.SupplierId == null ? null : Number(row.SupplierId),
+        calculationType: row.CalculationType,
+        packageSize: row.PackageSize,
+        packageUnit: row.PackageUnit,
+        unitPrice: row.UnitPrice,
+        pieceMode: row.PieceMode,
+        packagePieces: row.PackagePieces,
+        pieceWeight: row.PieceWeight,
+        pieceWeightUnit: row.PieceWeightUnit,
+        quantityKg: row.QuantityKg,
+        totalCost: row.TotalCost,
+        priceSource: row.PriceSource,
+        costDate: row.CostDate,
+        isPoultry: row.IsPoultry,
+        productName: row.ProductName,
+        productCategory: row.ProductCategory,
+        baseUnit: row.BaseUnit,
+      }));
 
       if (!product.ingredients.length) {
         throw new Error(
@@ -1022,13 +779,9 @@ export async function recalculateExchangeCosts(exchangeId) {
       }
     }
 
-    /* ---------------------------------------------------------------------- */
-    /* 7. Calculate manufactured products in dependency order                  */
-    /* ---------------------------------------------------------------------- */
-
+    /* 7. Calculate manufactured products in dependency order */
     const pending = new Set(affectedProducts.keys());
     const completed = new Set();
-
     let manufacturedCount = 0;
 
     while (pending.size) {
@@ -1037,16 +790,11 @@ export async function recalculateExchangeCosts(exchangeId) {
       for (const productId of [...pending]) {
         const product = affectedProducts.get(productId);
 
-        const waitingForAffectedComponent =
-          product.ingredients.some(
-            (ingredient) =>
-              affectedProducts.has(
-                ingredient.componentProductId,
-              ) &&
-              !completed.has(
-                ingredient.componentProductId,
-              ),
-          );
+        const waitingForAffectedComponent = product.ingredients.some(
+          (ingredient) =>
+            affectedProducts.has(ingredient.componentProductId) &&
+            !completed.has(ingredient.componentProductId),
+        );
 
         if (waitingForAffectedComponent) continue;
 
@@ -1060,16 +808,11 @@ export async function recalculateExchangeCosts(exchangeId) {
             );
           }
 
-          const componentId =
-            ingredient.componentProductId;
-
-          const freshlyCalculated =
-            calculatedCosts.get(componentId);
-
+          const componentId = ingredient.componentProductId;
+          const freshlyCalculated = calculatedCosts.get(componentId);
           const isPoultry =
             Boolean(ingredient.isPoultry) ||
             ingredient.productCategory === "POULTRY";
-
           const isManufactured =
             ingredient.productCategory === "MANUFACTURED";
 
@@ -1077,30 +820,20 @@ export async function recalculateExchangeCosts(exchangeId) {
           let lineCost = 0;
           let calculationQuantity = ingredient.quantity;
 
-          /* -------------------------------------------------------------- */
-          /* Poultry component                                               */
-          /* -------------------------------------------------------------- */
-
+          /* Poultry component */
           if (isPoultry) {
-            if (freshlyCalculated) {
-              componentUnitCost =
-                freshlyCalculated.unitCost;
-            } else {
-              componentUnitCost =
-                await getHistoricalUnitCost(
+            componentUnitCost = freshlyCalculated
+              ? freshlyCalculated.unitCost
+              : await getHistoricalUnitCost(
                   transaction,
                   componentId,
                   effectiveDate,
                 );
-            }
 
             const kg =
               toNumber(ingredient.quantityKg) > 0
                 ? toNumber(ingredient.quantityKg)
-                : quantityToKg(
-                    ingredient.quantity,
-                    ingredient.unit,
-                  );
+                : quantityToKg(ingredient.quantity, ingredient.unit);
 
             if (kg === null || kg <= 0) {
               throw new Error(
@@ -1112,39 +845,24 @@ export async function recalculateExchangeCosts(exchangeId) {
             lineCost = componentUnitCost * kg;
           }
 
-          /* -------------------------------------------------------------- */
-          /* Manufactured component                                         */
-          /* -------------------------------------------------------------- */
-
+          /* Manufactured component */
           else if (isManufactured) {
-            if (freshlyCalculated) {
-              componentUnitCost =
-                freshlyCalculated.unitCost;
-            } else {
-              componentUnitCost =
-                await getHistoricalUnitCost(
+            componentUnitCost = freshlyCalculated
+              ? freshlyCalculated.unitCost
+              : await getHistoricalUnitCost(
                   transaction,
                   componentId,
                   effectiveDate,
                 );
-            }
 
             calculationQuantity =
-              getIngredientQuantityInBaseUnit(
-                ingredient,
-              );
-
-            lineCost =
-              componentUnitCost * calculationQuantity;
+              getIngredientQuantityInBaseUnit(ingredient);
+            lineCost = componentUnitCost * calculationQuantity;
           }
 
-          /* -------------------------------------------------------------- */
-          /* Raw material / fixed package component                         */
-          /* -------------------------------------------------------------- */
-
+          /* Raw material / fixed package component */
           else {
-            const savedCost =
-              getSavedIngredientCost(ingredient);
+            const savedCost = getSavedIngredientCost(ingredient);
 
             if (
               savedCost === null ||
@@ -1157,13 +875,7 @@ export async function recalculateExchangeCosts(exchangeId) {
             }
 
             lineCost = savedCost;
-
-            /*
-             * تكلفة الوحدة هنا هي تكلفة الاستخدام الفعلية
-             * لكل وحدة من الكمية المدخلة.
-             */
-            componentUnitCost =
-              lineCost / ingredient.quantity;
+            componentUnitCost = lineCost / ingredient.quantity;
           }
 
           if (
@@ -1193,13 +905,9 @@ export async function recalculateExchangeCosts(exchangeId) {
           });
         }
 
-        const unitCost =
-          totalCost / product.outputQuantity;
+        const unitCost = totalCost / product.outputQuantity;
 
-        if (
-          !Number.isFinite(unitCost) ||
-          unitCost <= 0
-        ) {
+        if (!Number.isFinite(unitCost) || unitCost <= 0) {
           throw new Error(
             `تعذر حساب تكلفة المنتج المصنع: ${product.productName}`,
           );
@@ -1217,27 +925,18 @@ export async function recalculateExchangeCosts(exchangeId) {
           calculationItems,
         };
 
-        await saveEffectiveCost(
-          transaction,
-          costRecord,
-        );
-
+        await saveEffectiveCost(transaction, costRecord);
         calculatedCosts.set(productId, costRecord);
 
         pending.delete(productId);
         completed.add(productId);
-
         manufacturedCount += 1;
         progressed = true;
       }
 
       if (!progressed) {
         const names = [...pending]
-          .map(
-            (id) =>
-              affectedProducts.get(id)?.productName ||
-              String(id),
-          )
+          .map((id) => affectedProducts.get(id)?.productName || String(id))
           .join("، ");
 
         throw new Error(
@@ -1246,29 +945,19 @@ export async function recalculateExchangeCosts(exchangeId) {
       }
     }
 
-    /* ---------------------------------------------------------------------- */
-    /* 8. Commit                                                               */
-    /* ---------------------------------------------------------------------- */
-
+    /* 8. Commit */
     await transaction.commit();
 
     return {
       success: true,
-
       exchangeId: numericExchangeId,
       sourceExchangeId,
       effectiveDate,
-
       poultryCount: poultryIds.length,
       manufacturedCount,
-
       skippedPoultryCount: skippedProducts.length,
       skippedProducts,
-
-      recalculatedProductIds: [
-        ...calculatedCosts.keys(),
-      ],
-
+      recalculatedProductIds: [...calculatedCosts.keys()],
       packedCount: 0,
       packedRecalculation:
         "غير منفذ لعدم توفر معادلة تكلفة المنتجات المعبأة في الخدمة الحالية",
@@ -1291,9 +980,6 @@ export async function recalculateExchangeCosts(exchangeId) {
 /* Historical Cost                                                            */
 /* -------------------------------------------------------------------------- */
 
-/**
- * إرجاع آخر تكلفة معروفة في التاريخ المطلوب أو قبله.
- */
 async function getHistoricalUnitCost(
   transaction,
   productId,
@@ -1303,8 +989,7 @@ async function getHistoricalUnitCost(
     .input("productId", sql.BigInt, productId)
     .input("effectiveDate", sql.Date, effectiveDate)
     .query(`
-      SELECT TOP (1)
-        UnitCost
+      SELECT TOP (1) UnitCost
       FROM dbo.ProductCostHistory
       WHERE ProductId = @productId
         AND EffectiveDate <= @effectiveDate
@@ -1319,31 +1004,20 @@ async function getHistoricalUnitCost(
     .input("productId", sql.BigInt, productId)
     .input("effectiveDate", sql.Date, effectiveDate)
     .query(`
-      SELECT TOP (1)
-        UnitCost
+      SELECT TOP (1) UnitCost
       FROM dbo.ProductCurrentCosts
       WHERE ProductId = @productId
         AND EffectiveDate <= @effectiveDate
       ORDER BY EffectiveDate DESC, Id DESC;
     `);
 
-  return toNumber(
-    currentResult.recordset[0]?.UnitCost,
-  );
+  return toNumber(currentResult.recordset[0]?.UnitCost);
 }
 
 /* -------------------------------------------------------------------------- */
 /* Save Effective Cost                                                        */
 /* -------------------------------------------------------------------------- */
 
-/**
- * حفظ أو تحديث سجل تكلفة المنتج.
- *
- * ProfitMargin = 0
- * SellingPrice = UnitCost
- *
- * أسعار البيع الفعلية يتم حسابها في sellingPricesController.
- */
 async function saveEffectiveCost(transaction, data) {
   const {
     productId,
@@ -1356,45 +1030,28 @@ async function saveEffectiveCost(transaction, data) {
     calculationItems,
   } = data;
 
-  /* ------------------------------------------------------------------------ */
-  /* Previous effective cost                                                  */
-  /* ------------------------------------------------------------------------ */
-
+  /* Previous effective cost */
   const previousResult = await getRequest(transaction)
     .input("productId", sql.BigInt, productId)
     .input("effectiveDate", sql.Date, effectiveDate)
     .query(`
-      SELECT TOP (1)
-        UnitCost,
-        SellingPrice
+      SELECT TOP (1) UnitCost, SellingPrice
       FROM dbo.ProductCostHistory
       WHERE ProductId = @productId
         AND EffectiveDate < @effectiveDate
       ORDER BY EffectiveDate DESC, Id DESC;
     `);
 
-  const previous =
-    previousResult.recordset[0] || null;
+  const previous = previousResult.recordset[0] || null;
 
-  /* ------------------------------------------------------------------------ */
-  /* Find existing history row                                                */
-  /* ------------------------------------------------------------------------ */
-
+  /* Find existing history row */
   const sameDateResult = await getRequest(transaction)
     .input("productId", sql.BigInt, productId)
     .input("effectiveDate", sql.Date, effectiveDate)
-    .input(
-      "changeReason",
-      sql.VarChar(50),
-      changeReason,
-    )
+    .input("changeReason", sql.VarChar(50), changeReason)
     .query(`
       SELECT TOP (1)
-        Id,
-        RecipeId,
-        TotalCost,
-        OutputQuantity,
-        UnitCost
+        Id, RecipeId, TotalCost, OutputQuantity, UnitCost
       FROM dbo.ProductCostHistory WITH (UPDLOCK, HOLDLOCK)
       WHERE ProductId = @productId
         AND EffectiveDate = @effectiveDate
@@ -1402,24 +1059,16 @@ async function saveEffectiveCost(transaction, data) {
       ORDER BY Id DESC;
     `);
 
-  const existingHistory =
-    sameDateResult.recordset[0] || null;
+  const existingHistory = sameDateResult.recordset[0] || null;
 
   const valuesUnchanged =
     existingHistory &&
-    Number(existingHistory.RecipeId || 0) ===
-      Number(recipeId || 0) &&
+    Number(existingHistory.RecipeId || 0) === Number(recipeId || 0) &&
     nearlyEqual(existingHistory.TotalCost, totalCost) &&
-    nearlyEqual(
-      existingHistory.OutputQuantity,
-      outputQuantity,
-    ) &&
+    nearlyEqual(existingHistory.OutputQuantity, outputQuantity) &&
     nearlyEqual(existingHistory.UnitCost, unitCost);
 
-  /* ------------------------------------------------------------------------ */
-  /* Insert or update history                                                 */
-  /* ------------------------------------------------------------------------ */
-
+  /* Insert or update history */
   if (!valuesUnchanged) {
     let historyId;
 
@@ -1429,21 +1078,9 @@ async function saveEffectiveCost(transaction, data) {
       await getRequest(transaction)
         .input("historyId", sql.BigInt, historyId)
         .input("recipeId", sql.BigInt, recipeId)
-        .input(
-          "totalCost",
-          sql.Decimal(18, 3),
-          totalCost,
-        )
-        .input(
-          "outputQuantity",
-          sql.Decimal(18, 3),
-          outputQuantity,
-        )
-        .input(
-          "unitCost",
-          sql.Decimal(18, 3),
-          unitCost,
-        )
+        .input("totalCost", sql.Decimal(18, 3), totalCost)
+        .input("outputQuantity", sql.Decimal(18, 3), outputQuantity)
+        .input("unitCost", sql.Decimal(18, 3), unitCost)
         .input(
           "previousUnitCost",
           sql.Decimal(18, 3),
@@ -1478,21 +1115,9 @@ async function saveEffectiveCost(transaction, data) {
       const historyResult = await getRequest(transaction)
         .input("productId", sql.BigInt, productId)
         .input("recipeId", sql.BigInt, recipeId)
-        .input(
-          "totalCost",
-          sql.Decimal(18, 3),
-          totalCost,
-        )
-        .input(
-          "outputQuantity",
-          sql.Decimal(18, 3),
-          outputQuantity,
-        )
-        .input(
-          "unitCost",
-          sql.Decimal(18, 3),
-          unitCost,
-        )
+        .input("totalCost", sql.Decimal(18, 3), totalCost)
+        .input("outputQuantity", sql.Decimal(18, 3), outputQuantity)
+        .input("unitCost", sql.Decimal(18, 3), unitCost)
         .input(
           "previousUnitCost",
           sql.Decimal(18, 3),
@@ -1504,11 +1129,7 @@ async function saveEffectiveCost(transaction, data) {
           previous?.SellingPrice ?? null,
         )
         .input("effectiveDate", sql.Date, effectiveDate)
-        .input(
-          "changeReason",
-          sql.VarChar(50),
-          changeReason,
-        )
+        .input("changeReason", sql.VarChar(50), changeReason)
         .query(`
           INSERT INTO dbo.ProductCostHistory (
             ProductId,
@@ -1539,52 +1160,23 @@ async function saveEffectiveCost(transaction, data) {
           );
         `);
 
-      historyId = Number(
-        historyResult.recordset[0].Id,
-      );
+      historyId = Number(historyResult.recordset[0].Id);
     }
 
-    /* ---------------------------------------------------------------------- */
-    /* Save calculation details                                                */
-    /* ---------------------------------------------------------------------- */
-
+    /* Save calculation details */
     for (const item of calculationItems || []) {
       await getRequest(transaction)
-        .input(
-          "historyId",
-          sql.BigInt,
-          historyId,
-        )
+        .input("historyId", sql.BigInt, historyId)
         .input(
           "componentProductId",
           sql.BigInt,
           item.componentProductId,
         )
-        .input(
-          "supplierId",
-          sql.Int,
-          item.supplierId,
-        )
-        .input(
-          "quantity",
-          sql.Decimal(18, 6),
-          item.quantity,
-        )
-        .input(
-          "unit",
-          sql.VarChar(20),
-          item.unit,
-        )
-        .input(
-          "unitCost",
-          sql.Decimal(18, 3),
-          item.unitCost,
-        )
-        .input(
-          "totalCost",
-          sql.Decimal(18, 3),
-          item.totalCost,
-        )
+        .input("supplierId", sql.Int, item.supplierId)
+        .input("quantity", sql.Decimal(18, 6), item.quantity)
+        .input("unit", sql.VarChar(20), item.unit)
+        .input("unitCost", sql.Decimal(18, 3), item.unitCost)
+        .input("totalCost", sql.Decimal(18, 3), item.totalCost)
         .query(`
           INSERT INTO dbo.ProductCostCalculationItems (
             ProductCostHistoryId,
@@ -1608,47 +1200,29 @@ async function saveEffectiveCost(transaction, data) {
     }
   }
 
-  /* ------------------------------------------------------------------------ */
-  /* Update current cost snapshot                                              */
-  /* ------------------------------------------------------------------------ */
-
+  /* Update current cost snapshot */
   const currentResult = await getRequest(transaction)
     .input("productId", sql.BigInt, productId)
     .query(`
       SELECT TOP (1)
-        Id,
-        RecipeId,
-        TotalCost,
-        OutputQuantity,
-        UnitCost,
-        EffectiveDate
+        Id, RecipeId, TotalCost, OutputQuantity, UnitCost, EffectiveDate
       FROM dbo.ProductCurrentCosts WITH (UPDLOCK, HOLDLOCK)
       WHERE ProductId = @productId
       ORDER BY EffectiveDate DESC, Id DESC;
     `);
 
-  const current =
-    currentResult.recordset[0] || null;
-
-  const currentDate = current
-    ? dateOnly(current.EffectiveDate)
-    : null;
+  const current = currentResult.recordset[0] || null;
+  const currentDate = current ? dateOnly(current.EffectiveDate) : null;
 
   // لا نرجع بتاريخ التكلفة الحالية إلى الوراء.
-  if (current && currentDate > effectiveDate) {
-    return;
-  }
+  if (current && currentDate > effectiveDate) return;
 
   const currentUnchanged =
     current &&
     currentDate === effectiveDate &&
-    Number(current.RecipeId || 0) ===
-      Number(recipeId || 0) &&
+    Number(current.RecipeId || 0) === Number(recipeId || 0) &&
     nearlyEqual(current.TotalCost, totalCost) &&
-    nearlyEqual(
-      current.OutputQuantity,
-      outputQuantity,
-    ) &&
+    nearlyEqual(current.OutputQuantity, outputQuantity) &&
     nearlyEqual(current.UnitCost, unitCost);
 
   if (currentUnchanged) return;
@@ -1657,21 +1231,9 @@ async function saveEffectiveCost(transaction, data) {
     await getRequest(transaction)
       .input("id", sql.BigInt, current.Id)
       .input("recipeId", sql.BigInt, recipeId)
-      .input(
-        "totalCost",
-        sql.Decimal(18, 3),
-        totalCost,
-      )
-      .input(
-        "outputQuantity",
-        sql.Decimal(18, 3),
-        outputQuantity,
-      )
-      .input(
-        "unitCost",
-        sql.Decimal(18, 3),
-        unitCost,
-      )
+      .input("totalCost", sql.Decimal(18, 3), totalCost)
+      .input("outputQuantity", sql.Decimal(18, 3), outputQuantity)
+      .input("unitCost", sql.Decimal(18, 3), unitCost)
       .input("effectiveDate", sql.Date, effectiveDate)
       .query(`
         UPDATE dbo.ProductCurrentCosts
@@ -1690,21 +1252,9 @@ async function saveEffectiveCost(transaction, data) {
     await getRequest(transaction)
       .input("productId", sql.BigInt, productId)
       .input("recipeId", sql.BigInt, recipeId)
-      .input(
-        "totalCost",
-        sql.Decimal(18, 3),
-        totalCost,
-      )
-      .input(
-        "outputQuantity",
-        sql.Decimal(18, 3),
-        outputQuantity,
-      )
-      .input(
-        "unitCost",
-        sql.Decimal(18, 3),
-        unitCost,
-      )
+      .input("totalCost", sql.Decimal(18, 3), totalCost)
+      .input("outputQuantity", sql.Decimal(18, 3), outputQuantity)
+      .input("unitCost", sql.Decimal(18, 3), unitCost)
       .input("effectiveDate", sql.Date, effectiveDate)
       .query(`
         INSERT INTO dbo.ProductCurrentCosts (
