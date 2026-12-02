@@ -1453,187 +1453,245 @@ static async getProductByBarcode(req, res) {
   /* Search Manufacturing Materials                                           */
   /* ------------------------------------------------------------------------ */
 
-  static async searchManufacturingMaterials(req, res) {
-    try {
-      const pool = await getRetailPool();
-      const keyword = toText(req.params.keyword);
 
-      if (!keyword) {
-        return res.json({
-          success: true,
-          count: 0,
-          products: [],
-        });
-      }
+static async searchManufacturingMaterials(req, res) {
+  try {
+    const pool = await getRetailPool();
+    const keyword = toText(req.params.keyword);
 
-      const result = await pool
-        .request()
-        .input("keyword", sql.NVarChar(250), keyword).query(`
-          SELECT TOP (100)
-            i.itemean,
-            i.a_name AS name,
-            i.l_name AS englishName,
-            i.IsFinalProduct,
-            i.Internal_manufacturing,
-            i.Outside_manufacturing,
-            i.Material
+    if (!keyword) {
+      return res.json({
+        success: true,
+        count: 0,
+        products: [],
+      });
+    }
 
-          FROM dbo.sys_item i
+    const result = await pool
+      .request()
+      .input("keyword", sql.NVarChar(250), keyword)
+      .query(`
+        SELECT
+          i.itemean,
+          i.a_name AS name,
+          i.l_name AS englishName,
+          i.IsFinalProduct,
+          i.Internal_manufacturing,
+          i.Outside_manufacturing,
+          i.Material
 
-          WHERE
-            i.a_name LIKE N'%' + @keyword + N'%'
-            OR i.l_name LIKE N'%' + @keyword + N'%'
-            OR CONVERT(VARCHAR(100), i.itemean) LIKE '%' + @keyword + '%'
+        FROM dbo.sys_item i
 
-            OR EXISTS (
+        WHERE
+          -- مطابقة كاملة لرقم الصنف
+          LTRIM(RTRIM(CONVERT(VARCHAR(50), i.itemean))) = @keyword
+
+          -- مطابقة كاملة للباركود
+          OR EXISTS (
+            SELECT 1
+            FROM dbo.sys_item_units iu
+            WHERE iu.itemean = i.itemean
+              AND LTRIM(RTRIM(iu.barcode)) = @keyword
+          )
+
+          OR EXISTS (
+            SELECT 1
+            FROM dbo.sys_item_scales sc
+            WHERE sc.itemean = i.itemean
+              AND (
+                LTRIM(RTRIM(sc.barcode)) = @keyword
+                OR LTRIM(RTRIM(CONVERT(VARCHAR(50), sc.scale_id))) = @keyword
+              )
+          )
+
+          -- البحث بالاسم يظل متاحًا
+          OR i.a_name LIKE N'%' + @keyword + N'%'
+          OR i.l_name LIKE N'%' + @keyword + N'%'
+
+        ORDER BY
+          CASE
+            WHEN LTRIM(RTRIM(CONVERT(VARCHAR(50), i.itemean))) = @keyword
+              THEN 0
+
+            WHEN EXISTS (
               SELECT 1
               FROM dbo.sys_item_units iu
               WHERE iu.itemean = i.itemean
-                AND iu.barcode LIKE '%' + @keyword + '%'
+                AND LTRIM(RTRIM(iu.barcode)) = @keyword
             )
+              THEN 0
 
-            OR EXISTS (
+            WHEN EXISTS (
               SELECT 1
               FROM dbo.sys_item_scales sc
               WHERE sc.itemean = i.itemean
                 AND (
-                  sc.barcode LIKE '%' + @keyword + '%'
-                  OR CONVERT(VARCHAR(50), sc.scale_id)
-                    LIKE '%' + @keyword + '%'
+                  LTRIM(RTRIM(sc.barcode)) = @keyword
+                  OR LTRIM(RTRIM(CONVERT(VARCHAR(50), sc.scale_id))) = @keyword
                 )
             )
+              THEN 0
 
-          ORDER BY i.a_name
-        `);
-
-      const items = result.recordset || [];
-
-      if (!items.length) {
-        return res.json({
-          success: true,
-          count: 0,
-          products: [],
-        });
-      }
-
-      const itemeans = [
-        ...new Set(items.map((item) => toText(item.itemean)).filter(Boolean)),
-      ];
-
-      const unitsRequest = pool.request();
-
-      const unitsIn = addInParameters(
-        unitsRequest,
-        itemeans,
-        "unitItemean",
-        sql.VarChar(50),
-      );
-
-      const unitsResult = await unitsRequest.query(`
-        SELECT
-          iu.itemean,
-          iu.unit,
-          iu.barcode,
-          iu.costprice,
-          iu.retailprice,
-          iu.old_costprice,
-          iu.old_retailprice,
-          iu.suggested_price,
-          iu.wholeprice,
-          iu.Whole_cost_price,
-          iu.discountvalue,
-          u.a_name AS unitName
-
-        FROM dbo.sys_item_units iu
-
-        LEFT JOIN dbo.sys_unit u
-          ON u.unit = iu.unit
-
-        WHERE iu.itemean IN (${unitsIn.clause})
-
-        ORDER BY iu.itemean, iu.unit
+            ELSE 1
+          END,
+          i.a_name
       `);
 
-      const scalesRequest = pool.request();
+    const items = result.recordset || [];
 
-      const scalesIn = addInParameters(
-        scalesRequest,
-        itemeans,
-        "scaleItemean",
-        sql.VarChar(50),
-      );
-
-      const scalesResult = await scalesRequest.query(`
-        SELECT
-          itemean,
-          unit,
-          barcode,
-          scale_id
-
-        FROM dbo.sys_item_scales
-
-        WHERE itemean IN (${scalesIn.clause})
-
-        ORDER BY itemean, scale_id
-      `);
-
-      const unitsMap = new Map();
-      const scalesMap = new Map();
-
-      for (const unit of unitsResult.recordset) {
-        const key = toText(unit.itemean);
-
-        if (!unitsMap.has(key)) {
-          unitsMap.set(key, []);
-        }
-
-        unitsMap.get(key).push(unit);
-      }
-
-      for (const scale of scalesResult.recordset) {
-        const key = toText(scale.itemean);
-
-        if (!scalesMap.has(key)) {
-          scalesMap.set(key, []);
-        }
-
-        scalesMap.get(key).push(scale);
-      }
-
-      const products = items.map((item) => {
-        const key = toText(item.itemean);
-
-        const units = unitsMap.get(key) || [];
-        const scales = scalesMap.get(key) || [];
-
-        return {
-          ...item,
-
-          id: item.itemean,
-
-          units,
-          scales,
-
-          barcode: units[0]?.barcode ?? "",
-          unit: units[0]?.unit ?? "",
-          unitName: units[0]?.unitName ?? "",
-
-          costprice: toNumber(units[0]?.costprice),
-          retailprice: toNumber(units[0]?.retailprice),
-
-          suppliers: [],
-        };
-      });
-
+    if (!items.length) {
       return res.json({
         success: true,
-        count: products.length,
-        products,
+        count: 0,
+        products: [],
       });
-    } catch (error) {
-      return sendError(res, error, "حدث خطأ أثناء البحث عن خامات التصنيع");
     }
+
+    const itemeans = [
+      ...new Set(
+        items
+          .map((item) => toText(item.itemean))
+          .filter(Boolean),
+      ),
+    ];
+
+    const unitsRequest = pool.request();
+
+    const unitsIn = addInParameters(
+      unitsRequest,
+      itemeans,
+      "unitItemean",
+      sql.VarChar(50),
+    );
+
+    const unitsResult = await unitsRequest.query(`
+      SELECT
+        iu.itemean,
+        iu.unit,
+        iu.barcode,
+        iu.costprice,
+        iu.retailprice,
+        iu.old_costprice,
+        iu.old_retailprice,
+        iu.suggested_price,
+        iu.wholeprice,
+        iu.Whole_cost_price,
+        iu.discountvalue,
+        u.a_name AS unitName
+
+      FROM dbo.sys_item_units iu
+
+      LEFT JOIN dbo.sys_unit u
+        ON u.unit = iu.unit
+
+      WHERE iu.itemean IN (${unitsIn.clause})
+
+      ORDER BY iu.itemean, iu.unit
+    `);
+
+    const scalesRequest = pool.request();
+
+    const scalesIn = addInParameters(
+      scalesRequest,
+      itemeans,
+      "scaleItemean",
+      sql.VarChar(50),
+    );
+
+    const scalesResult = await scalesRequest.query(`
+      SELECT
+        itemean,
+        unit,
+        barcode,
+        scale_id
+
+      FROM dbo.sys_item_scales
+
+      WHERE itemean IN (${scalesIn.clause})
+
+      ORDER BY itemean, scale_id
+    `);
+
+    const unitsMap = new Map();
+    const scalesMap = new Map();
+
+    for (const unit of unitsResult.recordset || []) {
+      const key = toText(unit.itemean);
+
+      if (!unitsMap.has(key)) {
+        unitsMap.set(key, []);
+      }
+
+      unitsMap.get(key).push(unit);
+    }
+
+    for (const scale of scalesResult.recordset || []) {
+      const key = toText(scale.itemean);
+
+      if (!scalesMap.has(key)) {
+        scalesMap.set(key, []);
+      }
+
+      scalesMap.get(key).push(scale);
+    }
+
+    const products = items.map((item) => {
+      const key = toText(item.itemean);
+
+      const units = unitsMap.get(key) || [];
+      const scales = scalesMap.get(key) || [];
+
+      // إظهار الباركود الذي تم البحث به أولاً إن كان مطابقًا.
+      const matchedUnit = units.find(
+        (unit) => toText(unit.barcode) === keyword,
+      );
+
+      const matchedScale = scales.find(
+        (scale) =>
+          toText(scale.barcode) === keyword ||
+          toText(scale.scale_id) === keyword,
+      );
+
+      const selectedUnit = matchedUnit || units[0] || null;
+
+      return {
+        ...item,
+
+        id: item.itemean,
+
+        units,
+        scales,
+
+        barcode:
+          matchedUnit?.barcode ||
+          matchedScale?.barcode ||
+          selectedUnit?.barcode ||
+          "",
+
+        unit: selectedUnit?.unit ?? "",
+        unitName: selectedUnit?.unitName ?? "",
+
+        costprice: toNumber(selectedUnit?.costprice),
+        retailprice: toNumber(selectedUnit?.retailprice),
+
+        suppliers: [],
+      };
+    });
+
+    return res.json({
+      success: true,
+      count: products.length,
+      products,
+    });
+  } catch (error) {
+    return sendError(
+      res,
+      error,
+      "حدث خطأ أثناء البحث عن خامات التصنيع",
+    );
   }
+}
+
 
   /* ------------------------------------------------------------------------ */
   /* Get Manufactured Products                                                */
