@@ -522,46 +522,48 @@ class DailyExchangeController {
       });
     }
   }
-
   /* ====================================================================== */
   /* GET PRODUCT BY BARCODE / EAN / SCALE ID / NAME                         */
   /* ====================================================================== */
 
-  /* ====================================================================== */
-  /* GET PRODUCT BY BARCODE / EAN / SCALE ID / NAME                         */
-  /* ====================================================================== */
+ 
+static async getProductByBarcode(req, res) {
+  try {
+    const search = String(req.params.barcode || "").trim();
 
-  /* ====================================================================== */
-  /* GET PRODUCT BY BARCODE / EAN / SCALE ID / NAME                         */
-  /* ====================================================================== */
+    if (!search) {
+      return res.status(400).json({
+        success: false,
+        message: "من فضلك أدخل باركود أو كود الميزان أو اسم المنتج",
+      });
+    }
 
-  static async getProductByBarcode(req, res) {
-    try {
-      const search = String(req.params.barcode || "").trim();
+    const pool = await retailPoolPromise;
 
-      if (!search) {
-        return res.status(400).json({
-          success: false,
-          message: "من فضلك أدخل باركود أو اسم المنتج أو رقم الميزان",
-        });
-      }
+    let itemean = null;
+    let selectedScale = null;
+    let searchMode = "name";
 
-      const pool = await retailPoolPromise;
+    const isNumeric = /^\d+$/.test(search);
+    const numericValue = isNumeric ? Number(search) : null;
 
-      let itemean = null;
-      let selectedScale = null;
-      let searchMode = "name";
+    // =========================================================
+    // 1. Search by Scale ID
+    // لا نحاول البحث كـ INT إذا كان الرقم أكبر من حد INT
+    // =========================================================
 
-      const isNumeric = /^\d+$/.test(search);
+    const isValidScaleId =
+      isNumeric &&
+      Number.isSafeInteger(numericValue) &&
+      numericValue >= 0 &&
+      numericValue <= 2147483647 &&
+      search.length <= 10;
 
-      /* ------------------------------------------------------------------ */
-      /* 1. Search by Scale ID                                              */
-      /* ------------------------------------------------------------------ */
-
-      if (isNumeric) {
-        const scaleLookup = await pool
-          .request()
-          .input("scaleId", sql.Int, Number(search)).query(`
+    if (isValidScaleId) {
+      const scaleLookup = await pool
+        .request()
+        .input("scaleId", sql.Int, numericValue)
+        .query(`
           SELECT TOP (1)
             scale_id,
             LTRIM(RTRIM(itemean)) AS itemean,
@@ -571,43 +573,70 @@ class DailyExchangeController {
           WHERE scale_id = @scaleId;
         `);
 
-        if (scaleLookup.recordset.length) {
-          selectedScale = scaleLookup.recordset[0];
-          itemean = selectedScale.itemean;
-          searchMode = "scale";
-        }
+      if (scaleLookup.recordset.length) {
+        selectedScale = scaleLookup.recordset[0];
+        itemean = selectedScale.itemean;
+        searchMode = "scale";
       }
+    }
 
-      /* ------------------------------------------------------------------ */
-      /* 2. Search by Exact Barcode or EAN                                 */
-      /* ------------------------------------------------------------------ */
+    // =========================================================
+    // 2. Search by Exact Barcode or EAN
+    // =========================================================
 
-      if (!itemean) {
-        const codeLookup = await pool
-          .request()
-          .input("search", sql.VarChar(150), search).query(`
+    if (!itemean) {
+      const codeLookup = await pool
+        .request()
+        .input("search", sql.VarChar(150), search)
+        .query(`
           SELECT TOP (1)
-            LTRIM(RTRIM(itemean)) AS itemean
+            LTRIM(RTRIM(itemean)) AS itemean,
+            LTRIM(RTRIM(barcode)) AS barcode
           FROM dbo.sys_item_units
           WHERE LTRIM(RTRIM(barcode)) = @search
              OR LTRIM(RTRIM(itemean)) = @search;
         `);
 
-        if (codeLookup.recordset.length) {
-          itemean = codeLookup.recordset[0].itemean;
-
-          searchMode = "barcode";
-        }
+      if (codeLookup.recordset.length) {
+        itemean = codeLookup.recordset[0].itemean;
+        searchMode = "barcode";
       }
+    }
 
-      /* ------------------------------------------------------------------ */
-      /* 3. Search by Product Name                                          */
-      /* ------------------------------------------------------------------ */
+    // =========================================================
+    // 3. Search by Scale Barcode
+    // =========================================================
 
-      if (!itemean) {
-        const nameLookup = await pool
-          .request()
-          .input("search", sql.NVarChar(150), search).query(`
+    if (!itemean) {
+      const scaleBarcodeLookup = await pool
+        .request()
+        .input("search", sql.VarChar(150), search)
+        .query(`
+          SELECT TOP (1)
+            LTRIM(RTRIM(itemean)) AS itemean,
+            LTRIM(RTRIM(barcode)) AS barcode,
+            scale_id,
+            unit
+          FROM dbo.sys_item_scales
+          WHERE LTRIM(RTRIM(barcode)) = @search;
+        `);
+
+      if (scaleBarcodeLookup.recordset.length) {
+        selectedScale = scaleBarcodeLookup.recordset[0];
+        itemean = selectedScale.itemean;
+        searchMode = "scale";
+      }
+    }
+
+    // =========================================================
+    // 4. Search by Product Name
+    // =========================================================
+
+    if (!itemean) {
+      const nameLookup = await pool
+        .request()
+        .input("search", sql.NVarChar(150), search)
+        .query(`
           SELECT TOP (1)
             LTRIM(RTRIM(i.itemean)) AS itemean
           FROM dbo.sys_item i
@@ -620,29 +649,32 @@ class DailyExchangeController {
             END;
         `);
 
-        if (nameLookup.recordset.length) {
-          itemean = nameLookup.recordset[0].itemean;
-          searchMode = "name";
-        }
+      if (nameLookup.recordset.length) {
+        itemean = nameLookup.recordset[0].itemean;
+        searchMode = "name";
       }
+    }
 
-      /* ------------------------------------------------------------------ */
-      /* 4. Product Not Found                                               */
-      /* ------------------------------------------------------------------ */
+    // =========================================================
+    // 5. Product Not Found
+    // =========================================================
 
-      if (!itemean) {
-        return res.status(404).json({
-          success: false,
-          message: "لم يتم العثور على المنتج",
-        });
-      }
+    if (!itemean) {
+      return res.status(404).json({
+        success: false,
+        message: "لم يتم العثور على المنتج",
+      });
+    }
 
-      /* ------------------------------------------------------------------ */
-      /* 5. Get Units, Prices and Suppliers                                 */
-      /* ------------------------------------------------------------------ */
+    // =========================================================
+    // 6. Get Units, Prices and Suppliers
+    // =========================================================
 
-      const [unitsResult, scalesResult] = await Promise.all([
-        pool.request().input("itemean", sql.Char(20), itemean).query(`
+    const [unitsResult, scalesResult] = await Promise.all([
+      pool
+        .request()
+        .input("itemean", sql.Char(20), itemean)
+        .query(`
           SELECT
             LTRIM(RTRIM(iu.barcode)) AS barcode,
             LTRIM(RTRIM(iu.itemean)) AS itemean,
@@ -672,11 +704,14 @@ class DailyExchangeController {
           LEFT JOIN dbo.sys_supplier s
             ON s.supplierno = isp.supplierno
             AND s.status = 1
-          WHERE iu.itemean = @itemean
+          WHERE LTRIM(RTRIM(iu.itemean)) = @itemean
           ORDER BY s.a_name;
         `),
 
-        pool.request().input("itemean", sql.Char(20), itemean).query(`
+      pool
+        .request()
+        .input("itemean", sql.Char(20), itemean)
+        .query(`
           SELECT
             sc.*,
             LTRIM(RTRIM(sc.barcode)) AS selected_barcode,
@@ -684,144 +719,144 @@ class DailyExchangeController {
           FROM dbo.sys_item_scales sc
           LEFT JOIN dbo.sys_unit u
             ON u.unit = sc.unit
-          WHERE sc.itemean = @itemean
+          WHERE LTRIM(RTRIM(sc.itemean)) = @itemean
           ORDER BY sc.scale_id, sc.unit;
         `),
-      ]);
+    ]);
 
-      if (!unitsResult.recordset.length) {
-        return res.status(404).json({
-          success: false,
-          message: "لم يتم العثور على وحدات المنتج",
-        });
-      }
-
-      const rows = unitsResult.recordset;
-
-      /* ------------------------------------------------------------------ */
-      /* 6. Select Exact Matching Unit                                      */
-      /* ------------------------------------------------------------------ */
-
-      let selectedUnit = null;
-
-      if (searchMode === "scale" && selectedScale) {
-        selectedUnit = rows.find((row) => {
-          return (
-            String(row.barcode || "").trim() ===
-              String(selectedScale.barcode || "").trim() &&
-            String(row.unit) === String(selectedScale.unit)
-          );
-        });
-
-        // Fallback: match barcode only
-        if (!selectedUnit) {
-          selectedUnit = rows.find(
-            (row) =>
-              String(row.barcode || "").trim() ===
-              String(selectedScale.barcode || "").trim(),
-          );
-        }
-      } else if (searchMode === "barcode") {
-        selectedUnit = rows.find(
-          (row) => String(row.barcode || "").trim() === search,
-        );
-      }
-
-      // Name search or fallback
-      if (!selectedUnit) {
-        selectedUnit = rows[0];
-      }
-
-      const firstRow = selectedUnit;
-
-      /* ------------------------------------------------------------------ */
-      /* 7. Collect Suppliers                                               */
-      /* ------------------------------------------------------------------ */
-
-      const suppliersMap = new Map();
-
-      for (const row of rows) {
-        if (row.supplierno == null) continue;
-
-        const supplierId = Number(row.supplierno);
-
-        if (!suppliersMap.has(supplierId)) {
-          suppliersMap.set(supplierId, {
-            supplierId,
-            supplierName: row.supplier_name,
-          });
-        }
-      }
-
-      /* ------------------------------------------------------------------ */
-      /* 8. Collect Units and Prices                                        */
-      /* ------------------------------------------------------------------ */
-
-      const unitsMap = new Map();
-
-      for (const row of rows) {
-        const unitKey = `${row.unit}`;
-
-        if (!unitsMap.has(unitKey)) {
-          unitsMap.set(unitKey, {
-            barcode: row.barcode,
-            unit: row.unit,
-            unitName: row.unit_name,
-            prices: {
-              costPrice: row.costprice,
-              retailPrice: row.retailprice,
-              oldCostPrice: row.old_costprice,
-              oldRetailPrice: row.old_retailprice,
-              suggestedPrice: row.suggested_price,
-              wholePrice: row.wholeprice,
-              wholeCostPrice: row.Whole_cost_price,
-              discountValue: row.discountvalue,
-            },
-          });
-        }
-      }
-
-      /* ------------------------------------------------------------------ */
-      /* 9. Response                                                        */
-      /* ------------------------------------------------------------------ */
-
-      return res.json({
-        success: true,
-
-        product: {
-          barcode: firstRow.barcode,
-          itemean: firstRow.itemean,
-          name: firstRow.product_name,
-          unit: firstRow.unit,
-          unitName: firstRow.unit_name,
-
-          prices: {
-            costPrice: firstRow.costprice,
-            retailPrice: firstRow.retailprice,
-            oldCostPrice: firstRow.old_costprice,
-            oldRetailPrice: firstRow.old_retailprice,
-            suggestedPrice: firstRow.suggested_price,
-            wholePrice: firstRow.wholeprice,
-            wholeCostPrice: firstRow.Whole_cost_price,
-            discountValue: firstRow.discountvalue,
-          },
-
-          units: [...unitsMap.values()],
-          suppliers: [...suppliersMap.values()],
-          scales: scalesResult.recordset,
-        },
-      });
-    } catch (error) {
-      console.error("Daily exchange product lookup error:", error);
-
-      return res.status(500).json({
+    if (!unitsResult.recordset.length) {
+      return res.status(404).json({
         success: false,
-        message: "حدث خطأ أثناء البحث عن المنتج",
-        error:
-          process.env.NODE_ENV !== "production" ? error.message : undefined,
+        message: "تم العثور على المنتج ولكن لم يتم العثور على وحداته",
       });
     }
+
+    const rows = unitsResult.recordset;
+
+    // =========================================================
+    // 7. Select Exact Matching Unit
+    // =========================================================
+
+    let selectedUnit = null;
+
+    if (searchMode === "scale" && selectedScale) {
+      selectedUnit = rows.find((row) => {
+        return (
+          String(row.barcode || "").trim() ===
+            String(selectedScale.barcode || "").trim() &&
+          String(row.unit) === String(selectedScale.unit)
+        );
+      });
+
+      if (!selectedUnit) {
+        selectedUnit = rows.find(
+          (row) =>
+            String(row.barcode || "").trim() ===
+            String(selectedScale.barcode || "").trim()
+        );
+      }
+    } else if (searchMode === "barcode") {
+      selectedUnit = rows.find(
+        (row) => String(row.barcode || "").trim() === search
+      );
+    }
+
+    if (!selectedUnit) {
+      selectedUnit = rows[0];
+    }
+
+    const firstRow = selectedUnit;
+
+    // =========================================================
+    // 8. Collect Suppliers
+    // =========================================================
+
+    const suppliersMap = new Map();
+
+    for (const row of rows) {
+      if (row.supplierno == null) continue;
+
+      const supplierId = Number(row.supplierno);
+
+      if (!suppliersMap.has(supplierId)) {
+        suppliersMap.set(supplierId, {
+          supplierId,
+          supplierName: row.supplier_name,
+        });
+      }
+    }
+
+    // =========================================================
+    // 9. Collect Units and Prices
+    // =========================================================
+
+    const unitsMap = new Map();
+
+    for (const row of rows) {
+      const unitKey = String(row.unit);
+
+      if (!unitsMap.has(unitKey)) {
+        unitsMap.set(unitKey, {
+          barcode: row.barcode,
+          unit: row.unit,
+          unitName: row.unit_name,
+          prices: {
+            costPrice: row.costprice,
+            retailPrice: row.retailprice,
+            oldCostPrice: row.old_costprice,
+            oldRetailPrice: row.old_retailprice,
+            suggestedPrice: row.suggested_price,
+            wholePrice: row.wholeprice,
+            wholeCostPrice: row.Whole_cost_price,
+            discountValue: row.discountvalue,
+          },
+        });
+      }
+    }
+
+    // =========================================================
+    // 10. Response
+    // =========================================================
+
+    return res.json({
+      success: true,
+      product: {
+        barcode: firstRow.barcode,
+        itemean: firstRow.itemean,
+        name: firstRow.product_name,
+        unit: firstRow.unit,
+        unitName: firstRow.unit_name,
+
+        prices: {
+          costPrice: firstRow.costprice,
+          retailPrice: firstRow.retailprice,
+          oldCostPrice: firstRow.old_costprice,
+          oldRetailPrice: firstRow.old_retailprice,
+          suggestedPrice: firstRow.suggested_price,
+          wholePrice: firstRow.wholeprice,
+          wholeCostPrice: firstRow.Whole_cost_price,
+          discountValue: firstRow.discountvalue,
+        },
+
+        units: [...unitsMap.values()],
+        suppliers: [...suppliersMap.values()],
+        scales: scalesResult.recordset,
+      },
+    });
+  } catch (error) {
+    console.error("Daily exchange product lookup error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "حدث خطأ أثناء البحث عن المنتج",
+      error:
+        process.env.NODE_ENV !== "production"
+          ? error.message
+          : undefined,
+    });
   }
+}
+
 
   /* ====================================================================== */
   /* ADD PRODUCT TO DAILY EXCHANGE                                          */

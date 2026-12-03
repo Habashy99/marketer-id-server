@@ -2122,7 +2122,8 @@ class ManufacturingCostController {
   /* Create / Update Manufactured Product                                     */
   /* ------------------------------------------------------------------------ */
 
-  static async saveManufacturedProduct(req, res) {
+
+static async saveManufacturedProduct(req, res) {
     let transaction = null;
     let transactionStarted = false;
 
@@ -2261,28 +2262,19 @@ class ManufacturingCostController {
       const rawIngredients = Array.isArray(body.ingredients)
         ? body.ingredients
         : [];
+
       const ingredients = rawIngredients.map((item) => ({
         ...normalizeIngredient(item),
 
-        // الاحتفاظ ببيانات العبوة القادمة من React
         calculationType: item.calculationType ?? item.calculation_type ?? null,
-
         packageSize: item.packageSize ?? item.package_size ?? null,
-
         packageUnit: item.packageUnit ?? item.package_unit ?? null,
-
         pieceMode: item.pieceMode ?? item.piece_mode ?? null,
-
         packagePieces: item.packagePieces ?? item.package_pieces ?? null,
-
         pieceWeight: item.pieceWeight ?? item.piece_weight ?? null,
-
         pieceWeightUnit: item.pieceWeightUnit ?? item.piece_weight_unit ?? null,
-
         quantityKg: item.quantityKg ?? item.quantity_kg ?? null,
-
         totalCost: item.totalCost ?? item.total_cost ?? null,
-
         priceSource: item.priceSource ?? item.price_source ?? null,
 
         costDate:
@@ -2309,6 +2301,13 @@ class ManufacturingCostController {
         return res.status(400).json({
           success: false,
           message: "لم يتم العثور على Itemean الخاص بالمنتج في Retail",
+        });
+      }
+
+      if (!canonicalProductBarcode) {
+        return res.status(400).json({
+          success: false,
+          message: "لم يتم العثور على Barcode الخاص بالمنتج في Retail",
         });
       }
 
@@ -2351,11 +2350,6 @@ class ManufacturingCostController {
             message: `وحدة المكون ${item.name} غير محددة`,
           });
         }
-
-        /*
-         * التحقق من بيانات العبوة للخامات التي تعتمد على سعر العبوة.
-         * لا نفرض بيانات عبوة على الدواجن أو الوصفات القديمة.
-         */
 
         const calculationType = toText(item.calculationType).toLowerCase();
 
@@ -2467,13 +2461,14 @@ class ManufacturingCostController {
       if (isEditing) {
         const existing = await transaction
           .request()
-          .input("id", sql.BigInt, editingId).query(`
-          SELECT Id
-          FROM dbo.CostProducts WITH (UPDLOCK, HOLDLOCK)
-          WHERE Id = @id
-            AND ProductCategory = 'MANUFACTURED'
-            AND IsActive = 1;
-        `);
+          .input("id", sql.BigInt, editingId)
+          .query(`
+            SELECT Id
+            FROM dbo.CostProducts WITH (UPDLOCK, HOLDLOCK)
+            WHERE Id = @id
+              AND ProductCategory = 'MANUFACTURED'
+              AND IsActive = 1;
+          `);
 
         if (!existing.recordset.length) {
           throw new Error("المنتج المصنع المطلوب تعديله غير موجود");
@@ -2481,21 +2476,26 @@ class ManufacturingCostController {
 
         productId = existing.recordset[0].Id;
 
+        // التحقق من عدم استخدام نفس Barcode في منتج مصنع آخر.
         const duplicateManufactured = await transaction
           .request()
-          .input("itemean", sql.VarChar(100), canonicalProductItemean)
-          .input("id", sql.BigInt, editingId).query(`
-          SELECT TOP (1) Id
-          FROM dbo.CostProducts WITH (UPDLOCK, HOLDLOCK)
-          WHERE NULLIF(LTRIM(RTRIM(Itemean)), '') IS NOT NULL
-            AND LTRIM(RTRIM(Itemean)) = LTRIM(RTRIM(@itemean))
-            AND ProductCategory = 'MANUFACTURED'
-            AND Id <> @id;
-        `);
+          .input("barcode", sql.VarChar(100), canonicalProductBarcode)
+          .input("id", sql.BigInt, editingId)
+          .query(`
+            SELECT TOP (1)
+              Id,
+              ProductName,
+              Barcode
+            FROM dbo.CostProducts WITH (UPDLOCK, HOLDLOCK)
+            WHERE NULLIF(LTRIM(RTRIM(Barcode)), '') IS NOT NULL
+              AND LTRIM(RTRIM(Barcode)) = LTRIM(RTRIM(@barcode))
+              AND ProductCategory = 'MANUFACTURED'
+              AND Id <> @id;
+          `);
 
         if (duplicateManufactured.recordset.length) {
           throw new Error(
-            `رقم Itemean مستخدم بالفعل في منتج مصنع آخر: ${canonicalProductItemean}`,
+            `الباركود مستخدم بالفعل في منتج مصنع آخر: ${canonicalProductBarcode}`,
           );
         }
 
@@ -2515,36 +2515,39 @@ class ManufacturingCostController {
             "baseProductItemean",
             sql.VarChar(100),
             baseProductItemean || null,
-          ).query(`
-          UPDATE dbo.CostProducts
-          SET
-            ProductCode = @productCode,
-            Barcode = @barcode,
-            Itemean = @itemean,
-            ProductName = @name,
-            BaseProductBarcode = @baseProductBarcode,
-            BaseProductItemean = @baseProductItemean,
-            UpdatedAt = SYSDATETIME()
-          WHERE Id = @id;
-        `);
+          )
+          .query(`
+            UPDATE dbo.CostProducts
+            SET
+              ProductCode = @productCode,
+              Barcode = @barcode,
+              Itemean = @itemean,
+              ProductName = @name,
+              BaseProductBarcode = @baseProductBarcode,
+              BaseProductItemean = @baseProductItemean,
+              UpdatedAt = SYSDATETIME()
+            WHERE Id = @id;
+          `);
       } else {
+        // التحقق من عدم تسجيل نفس Barcode لمنتج مصنع سابقًا.
         const existingManufactured = await transaction
           .request()
-          .input("itemean", sql.VarChar(100), canonicalProductItemean).query(`
-          SELECT TOP (1)
-            Id,
-            ProductCategory,
-            ProductName,
-            Itemean
-          FROM dbo.CostProducts WITH (UPDLOCK, HOLDLOCK)
-          WHERE NULLIF(LTRIM(RTRIM(Itemean)), '') IS NOT NULL
-            AND LTRIM(RTRIM(Itemean)) = LTRIM(RTRIM(@itemean))
-            AND ProductCategory = 'MANUFACTURED';
-        `);
+          .input("barcode", sql.VarChar(100), canonicalProductBarcode)
+          .query(`
+            SELECT TOP (1)
+              Id,
+              ProductCategory,
+              ProductName,
+              Barcode
+            FROM dbo.CostProducts WITH (UPDLOCK, HOLDLOCK)
+            WHERE NULLIF(LTRIM(RTRIM(Barcode)), '') IS NOT NULL
+              AND LTRIM(RTRIM(Barcode)) = LTRIM(RTRIM(@barcode))
+              AND ProductCategory = 'MANUFACTURED';
+          `);
 
         if (existingManufactured.recordset.length) {
           throw new Error(
-            `رقم Itemean الخاص بالمنتج المصنع مسجل بالفعل في قاعدة البيانات: ${canonicalProductItemean}`,
+            `باركود المنتج المصنع مسجل بالفعل في قاعدة البيانات: ${canonicalProductBarcode}`,
           );
         }
 
@@ -2563,31 +2566,32 @@ class ManufacturingCostController {
             "baseProductItemean",
             sql.VarChar(100),
             baseProductItemean || null,
-          ).query(`
-          INSERT INTO dbo.CostProducts (
-            ProductCode,
-            Itemean,
-            Barcode,
-            ProductName,
-            ProductCategory,
-            BaseUnit,
-            BaseProductBarcode,
-            BaseProductItemean,
-            IsActive
           )
-          OUTPUT INSERTED.Id
-          VALUES (
-            @productCode,
-            @itemean,
-            @barcode,
-            @name,
-            'MANUFACTURED',
-            'KG',
-            @baseProductBarcode,
-            @baseProductItemean,
-            1
-          );
-        `);
+          .query(`
+            INSERT INTO dbo.CostProducts (
+              ProductCode,
+              Itemean,
+              Barcode,
+              ProductName,
+              ProductCategory,
+              BaseUnit,
+              BaseProductBarcode,
+              BaseProductItemean,
+              IsActive
+            )
+            OUTPUT INSERTED.Id
+            VALUES (
+              @productCode,
+              @itemean,
+              @barcode,
+              @name,
+              'MANUFACTURED',
+              'KG',
+              @baseProductBarcode,
+              @baseProductItemean,
+              1
+            );
+          `);
 
         productId = insertedProduct.recordset[0].Id;
       }
@@ -2598,31 +2602,33 @@ class ManufacturingCostController {
 
       const previousRecipeResult = await transaction
         .request()
-        .input("productId", sql.BigInt, productId).query(`
-        SELECT TOP (1)
-          Id,
-          VersionNumber,
-          IsActive
-        FROM dbo.ProductRecipes WITH (UPDLOCK, HOLDLOCK)
-        WHERE ProductId = @productId
-        ORDER BY
-          CASE WHEN IsActive = 1 THEN 0 ELSE 1 END,
-          VersionNumber DESC,
-          Id DESC;
-      `);
+        .input("productId", sql.BigInt, productId)
+        .query(`
+          SELECT TOP (1)
+            Id,
+            VersionNumber,
+            IsActive
+          FROM dbo.ProductRecipes WITH (UPDLOCK, HOLDLOCK)
+          WHERE ProductId = @productId
+          ORDER BY
+            CASE WHEN IsActive = 1 THEN 0 ELSE 1 END,
+            VersionNumber DESC,
+            Id DESC;
+        `);
 
       const existingRecipe = previousRecipeResult.recordset[0] || null;
 
       const previousCurrentCost = await transaction
         .request()
-        .input("productId", sql.BigInt, productId).query(`
-        SELECT TOP (1)
-          Id,
-          UnitCost
-        FROM dbo.ProductCurrentCosts WITH (UPDLOCK, HOLDLOCK)
-        WHERE ProductId = @productId
-        ORDER BY EffectiveDate DESC, Id DESC;
-      `);
+        .input("productId", sql.BigInt, productId)
+        .query(`
+          SELECT TOP (1)
+            Id,
+            UnitCost
+          FROM dbo.ProductCurrentCosts WITH (UPDLOCK, HOLDLOCK)
+          WHERE ProductId = @productId
+          ORDER BY EffectiveDate DESC, Id DESC;
+        `);
 
       const previousUnitCost =
         previousCurrentCost.recordset[0]?.UnitCost ?? null;
@@ -2668,37 +2674,37 @@ class ManufacturingCostController {
           .input("effectiveDate", sql.Date, costDate)
           .input("outputQuantity", sql.Decimal(18, 3), totalQuantity)
           .input("outputUnit", sql.VarChar(20), body.outputUnit || "KG")
-          .input("notes", sql.NVarChar(1000), body.notes || null).query(`
-          UPDATE dbo.ProductRecipes
-          SET
-            EffectiveDate = @effectiveDate,
-            OutputQuantity = @outputQuantity,
-            OutputUnit = @outputUnit,
-            Notes = @notes,
-            IsActive = 1
-          WHERE Id = @recipeId;
-        `);
+          .input("notes", sql.NVarChar(1000), body.notes || null)
+          .query(`
+            UPDATE dbo.ProductRecipes
+            SET
+              EffectiveDate = @effectiveDate,
+              OutputQuantity = @outputQuantity,
+              OutputUnit = @outputUnit,
+              Notes = @notes,
+              IsActive = 1
+            WHERE Id = @recipeId;
+          `);
 
         await transaction
           .request()
           .input("productId", sql.BigInt, productId)
-          .input("recipeId", sql.BigInt, recipeId).query(`
-          UPDATE dbo.ProductRecipes
-          SET IsActive = 0
-          WHERE ProductId = @productId
-            AND Id <> @recipeId
-            AND IsActive = 1;
-        `);
-
-        /*
-         * استبدال مكونات الوصفة الحالية.
-         * الحذف والإضافة داخل نفس Transaction.
-         */
-        await transaction.request().input("recipeId", sql.BigInt, recipeId)
+          .input("recipeId", sql.BigInt, recipeId)
           .query(`
-          DELETE FROM dbo.ProductRecipeItems
-          WHERE RecipeId = @recipeId;
-        `);
+            UPDATE dbo.ProductRecipes
+            SET IsActive = 0
+            WHERE ProductId = @productId
+              AND Id <> @recipeId
+              AND IsActive = 1;
+          `);
+
+        await transaction
+          .request()
+          .input("recipeId", sql.BigInt, recipeId)
+          .query(`
+            DELETE FROM dbo.ProductRecipeItems
+            WHERE RecipeId = @recipeId;
+          `);
       } else {
         const recipeResult = await transaction
           .request()
@@ -2708,29 +2714,30 @@ class ManufacturingCostController {
           .input("outputQuantity", sql.Decimal(18, 3), totalQuantity)
           .input("outputUnit", sql.VarChar(20), body.outputUnit || "KG")
           .input("notes", sql.NVarChar(1000), body.notes || null)
-          .input("createdBy", sql.Int, getUserId(req)).query(`
-          INSERT INTO dbo.ProductRecipes (
-            ProductId,
-            VersionNumber,
-            EffectiveDate,
-            OutputQuantity,
-            OutputUnit,
-            IsActive,
-            Notes,
-            CreatedBy
-          )
-          OUTPUT INSERTED.Id
-          VALUES (
-            @productId,
-            @version,
-            @effectiveDate,
-            @outputQuantity,
-            @outputUnit,
-            1,
-            @notes,
-            @createdBy
-          );
-        `);
+          .input("createdBy", sql.Int, getUserId(req))
+          .query(`
+            INSERT INTO dbo.ProductRecipes (
+              ProductId,
+              VersionNumber,
+              EffectiveDate,
+              OutputQuantity,
+              OutputUnit,
+              IsActive,
+              Notes,
+              CreatedBy
+            )
+            OUTPUT INSERTED.Id
+            VALUES (
+              @productId,
+              @version,
+              @effectiveDate,
+              @outputQuantity,
+              @outputUnit,
+              1,
+              @notes,
+              @createdBy
+            );
+          `);
 
         recipeId = recipeResult.recordset[0].Id;
         recipeVersion = 1;
@@ -2742,29 +2749,17 @@ class ManufacturingCostController {
 
       for (const item of resolvedIngredients) {
         const calculationType = nullableText(item.calculationType);
-
         const packageSize = nullableNumber(item.packageSize);
-
         const packageUnit = nullableText(item.packageUnit);
-
         const unitPrice = nullableNumber(item.unitPrice);
-
         const pieceMode = nullableText(item.pieceMode);
-
         const packagePieces = nullableNumber(item.packagePieces);
-
         const pieceWeight = nullableNumber(item.pieceWeight);
-
         const pieceWeightUnit = nullableText(item.pieceWeightUnit);
-
         const quantityKg = nullableNumber(item.quantityKg);
-
         const ingredientTotalCost = nullableNumber(item.totalCost);
-
         const priceSource = nullableText(item.priceSource);
-
         const ingredientCostDate = toText(item.costDate || costDate);
-
         const isPoultry = nullableBoolean(item.isPoultry);
 
         await transaction
@@ -2776,9 +2771,6 @@ class ManufacturingCostController {
           .input("supplierId", sql.Int, item.supplierId ?? null)
           .input("sortOrder", sql.Int, item.sortOrder)
           .input("notes", sql.NVarChar(500), item.notes || null)
-
-          /* Package calculation fields */
-
           .input("calculationType", sql.VarChar(20), calculationType)
           .input("packageSize", sql.Decimal(18, 6), packageSize)
           .input("packageUnit", sql.VarChar(20), packageUnit)
@@ -2791,54 +2783,53 @@ class ManufacturingCostController {
           .input("totalCost", sql.Decimal(18, 6), ingredientTotalCost)
           .input("priceSource", sql.NVarChar(100), priceSource)
           .input("costDate", sql.Date, ingredientCostDate || null)
-          .input("isPoultry", sql.Bit, isPoultry).query(`
-          INSERT INTO dbo.ProductRecipeItems (
-            RecipeId,
-            ComponentProductId,
-            Quantity,
-            Unit,
-            SupplierId,
-            SortOrder,
-            Notes,
-
-            CalculationType,
-            PackageSize,
-            PackageUnit,
-            UnitPrice,
-            PieceMode,
-            PackagePieces,
-            PieceWeight,
-            PieceWeightUnit,
-            QuantityKg,
-            TotalCost,
-            PriceSource,
-            CostDate,
-            IsPoultry
-          )
-          VALUES (
-            @recipeId,
-            @componentProductId,
-            @quantity,
-            @unit,
-            @supplierId,
-            @sortOrder,
-            @notes,
-
-            @calculationType,
-            @packageSize,
-            @packageUnit,
-            @unitPrice,
-            @pieceMode,
-            @packagePieces,
-            @pieceWeight,
-            @pieceWeightUnit,
-            @quantityKg,
-            @totalCost,
-            @priceSource,
-            @costDate,
-            @isPoultry
-          );
-        `);
+          .input("isPoultry", sql.Bit, isPoultry)
+          .query(`
+            INSERT INTO dbo.ProductRecipeItems (
+              RecipeId,
+              ComponentProductId,
+              Quantity,
+              Unit,
+              SupplierId,
+              SortOrder,
+              Notes,
+              CalculationType,
+              PackageSize,
+              PackageUnit,
+              UnitPrice,
+              PieceMode,
+              PackagePieces,
+              PieceWeight,
+              PieceWeightUnit,
+              QuantityKg,
+              TotalCost,
+              PriceSource,
+              CostDate,
+              IsPoultry
+            )
+            VALUES (
+              @recipeId,
+              @componentProductId,
+              @quantity,
+              @unit,
+              @supplierId,
+              @sortOrder,
+              @notes,
+              @calculationType,
+              @packageSize,
+              @packageUnit,
+              @unitPrice,
+              @pieceMode,
+              @packagePieces,
+              @pieceWeight,
+              @pieceWeightUnit,
+              @quantityKg,
+              @totalCost,
+              @priceSource,
+              @costDate,
+              @isPoultry
+            );
+          `);
       }
 
       /* ====================================================================== */
@@ -2866,37 +2857,38 @@ class ManufacturingCostController {
           sql.VarChar(30),
           isEditing ? "RECIPE_CHANGED" : "MANUAL",
         )
-        .input("createdBy", sql.Int, getUserId(req)).query(`
-        INSERT INTO dbo.ProductCostHistory (
-          ProductId,
-          RecipeId,
-          TotalCost,
-          OutputQuantity,
-          UnitCost,
-          ProfitMargin,
-          SellingPrice,
-          PreviousUnitCost,
-          PreviousSellingPrice,
-          EffectiveDate,
-          ChangeReason,
-          CreatedBy
-        )
-        OUTPUT INSERTED.Id
-        VALUES (
-          @productId,
-          @recipeId,
-          @totalCost,
-          @outputQuantity,
-          @unitCost,
-          @profitMargin,
-          @sellingPrice,
-          @previousUnitCost,
-          @previousSellingPrice,
-          @effectiveDate,
-          @changeReason,
-          @createdBy
-        );
-      `);
+        .input("createdBy", sql.Int, getUserId(req))
+        .query(`
+          INSERT INTO dbo.ProductCostHistory (
+            ProductId,
+            RecipeId,
+            TotalCost,
+            OutputQuantity,
+            UnitCost,
+            ProfitMargin,
+            SellingPrice,
+            PreviousUnitCost,
+            PreviousSellingPrice,
+            EffectiveDate,
+            ChangeReason,
+            CreatedBy
+          )
+          OUTPUT INSERTED.Id
+          VALUES (
+            @productId,
+            @recipeId,
+            @totalCost,
+            @outputQuantity,
+            @unitCost,
+            @profitMargin,
+            @sellingPrice,
+            @previousUnitCost,
+            @previousSellingPrice,
+            @effectiveDate,
+            @changeReason,
+            @createdBy
+          );
+        `);
 
       const historyId = historyResult.recordset[0].Id;
 
@@ -2905,18 +2897,6 @@ class ManufacturingCostController {
       /* ====================================================================== */
 
       for (const item of resolvedIngredients) {
-        /*
-         * ComponentUnitCost هنا هو تكلفة وحدة الاستخدام،
-         * وليس سعر العبوة بالكامل.
-         *
-         * مثال:
-         * سعر العبوة = 26.05
-         * وزن العبوة = 60 جرام
-         * الاستخدام = 50 جرام
-         * إجمالي تكلفة الاستخدام = 21.708
-         * تكلفة الجرام المستخدم = 21.708 / 50
-         */
-
         const usageUnitCost =
           item.quantity > 0
             ? toNumber(item.totalCost) / toNumber(item.quantity)
@@ -2930,26 +2910,27 @@ class ManufacturingCostController {
           .input("quantity", sql.Decimal(18, 6), item.quantity)
           .input("unit", sql.VarChar(20), item.unit)
           .input("unitCost", sql.Decimal(18, 3), usageUnitCost)
-          .input("totalCost", sql.Decimal(18, 3), item.totalCost).query(`
-          INSERT INTO dbo.ProductCostCalculationItems (
-            ProductCostHistoryId,
-            ComponentProductId,
-            SupplierId,
-            Quantity,
-            Unit,
-            ComponentUnitCost,
-            TotalComponentCost
-          )
-          VALUES (
-            @historyId,
-            @componentProductId,
-            @supplierId,
-            @quantity,
-            @unit,
-            @unitCost,
-            @totalCost
-          );
-        `);
+          .input("totalCost", sql.Decimal(18, 3), item.totalCost)
+          .query(`
+            INSERT INTO dbo.ProductCostCalculationItems (
+              ProductCostHistoryId,
+              ComponentProductId,
+              SupplierId,
+              Quantity,
+              Unit,
+              ComponentUnitCost,
+              TotalComponentCost
+            )
+            VALUES (
+              @historyId,
+              @componentProductId,
+              @supplierId,
+              @quantity,
+              @unit,
+              @unitCost,
+              @totalCost
+            );
+          `);
       }
 
       /* ====================================================================== */
@@ -2965,53 +2946,54 @@ class ManufacturingCostController {
         .input("unitCost", sql.Decimal(18, 3), unitCost)
         .input("profitMargin", sql.Decimal(9, 3), legacyProfitMargin)
         .input("sellingPrice", sql.Decimal(18, 3), legacySellingPrice)
-        .input("effectiveDate", sql.Date, costDate).query(`
-        DECLARE @currentCostId BIGINT;
+        .input("effectiveDate", sql.Date, costDate)
+        .query(`
+          DECLARE @currentCostId BIGINT;
 
-        SELECT TOP (1)
-          @currentCostId = Id
-        FROM dbo.ProductCurrentCosts WITH (UPDLOCK, HOLDLOCK)
-        WHERE ProductId = @productId
-        ORDER BY EffectiveDate DESC, Id DESC;
+          SELECT TOP (1)
+            @currentCostId = Id
+          FROM dbo.ProductCurrentCosts WITH (UPDLOCK, HOLDLOCK)
+          WHERE ProductId = @productId
+          ORDER BY EffectiveDate DESC, Id DESC;
 
-        IF @currentCostId IS NOT NULL
-        BEGIN
-          UPDATE dbo.ProductCurrentCosts
-          SET
-            RecipeId = @recipeId,
-            TotalCost = @totalCost,
-            OutputQuantity = @outputQuantity,
-            UnitCost = @unitCost,
-            ProfitMargin = @profitMargin,
-            SellingPrice = @sellingPrice,
-            EffectiveDate = @effectiveDate,
-            UpdatedAt = SYSDATETIME()
-          WHERE Id = @currentCostId;
-        END
-        ELSE
-        BEGIN
-          INSERT INTO dbo.ProductCurrentCosts (
-            ProductId,
-            RecipeId,
-            TotalCost,
-            OutputQuantity,
-            UnitCost,
-            ProfitMargin,
-            SellingPrice,
-            EffectiveDate
-          )
-          VALUES (
-            @productId,
-            @recipeId,
-            @totalCost,
-            @outputQuantity,
-            @unitCost,
-            @profitMargin,
-            @sellingPrice,
-            @effectiveDate
-          );
-        END;
-      `);
+          IF @currentCostId IS NOT NULL
+          BEGIN
+            UPDATE dbo.ProductCurrentCosts
+            SET
+              RecipeId = @recipeId,
+              TotalCost = @totalCost,
+              OutputQuantity = @outputQuantity,
+              UnitCost = @unitCost,
+              ProfitMargin = @profitMargin,
+              SellingPrice = @sellingPrice,
+              EffectiveDate = @effectiveDate,
+              UpdatedAt = SYSDATETIME()
+            WHERE Id = @currentCostId;
+          END
+          ELSE
+          BEGIN
+            INSERT INTO dbo.ProductCurrentCosts (
+              ProductId,
+              RecipeId,
+              TotalCost,
+              OutputQuantity,
+              UnitCost,
+              ProfitMargin,
+              SellingPrice,
+              EffectiveDate
+            )
+            VALUES (
+              @productId,
+              @recipeId,
+              @totalCost,
+              @outputQuantity,
+              @unitCost,
+              @profitMargin,
+              @sellingPrice,
+              @effectiveDate
+            );
+          END;
+        `);
 
       /* ====================================================================== */
       /* 15. Commit                                                             */
@@ -3073,6 +3055,7 @@ class ManufacturingCostController {
         error.message?.includes("بدون اسم") ||
         error.message?.includes("تصنيف المكون") ||
         error.message?.includes("مسجل بالفعل") ||
+        error.message?.includes("مستخدم بالفعل") ||
         error.message?.includes("مطلوب") ||
         error.message?.includes("كود الميزان") ||
         error.message?.includes("Itemean أو Barcode") ||
@@ -3092,6 +3075,7 @@ class ManufacturingCostController {
       });
     }
   }
+
 
   /* ------------------------------------------------------------------------ */
   /* Delete Manufactured Product                                              */
@@ -3539,6 +3523,7 @@ static async deleteManufacturedProduct(req, res) {
 
             // المبلغ الإضافي أصبح خاصًا بكل منتج.
             productFactors: {},
+            baseFactors: {},
             productAdditionalAmounts: {},
 
             overrides: {},
@@ -3560,9 +3545,13 @@ static async deleteManufacturedProduct(req, res) {
 
         if (!productKey) continue;
 
+        // نحتفظ بالقيم الأساسية منفصلة عن أعلى معامل محفوظ؛
+        // لأن الحساب الصحيح يجب أن يتم لكل فرع باستخدام معامل وإضافة نفس الفرع.
         period.productFactors[productKey] = toNumber(
           row.HighestFactor ?? row.BaseFactor,
         );
+
+        period.baseFactors[productKey] = toNullableNumber(row.BaseFactor);
 
         period.productAdditionalAmounts[productKey] = toNumber(
           row.BaseAdditionalAmount,
@@ -3607,8 +3596,9 @@ static async deleteManufacturedProduct(req, res) {
         }
 
         period.overrides[productKey][String(row.BranchId)] = {
-          factor: toNumber(row.Factor),
-          additionalAmount: toNumber(row.AdditionalAmount),
+          // null تعني استخدام القيمة الأساسية للصنف في هذا الفرع.
+          factor: toNullableNumber(row.Factor),
+          additionalAmount: toNullableNumber(row.AdditionalAmount),
         };
       }
 

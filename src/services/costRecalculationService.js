@@ -202,6 +202,13 @@ function getIngredientQuantityInBaseUnit(ingredient) {
  *
  * لا يتم استخدام SupplierFactors.AdditionalAmount القديم.
  */
+
+/**
+ * حفظ أعلى تكلفة فعلية لكل مورد.
+ * التكلفة هنا محسوبة من أفضل فرع فعلي لهذا المورد.
+ *
+ * CostPrice = (ExchangePrice + AdditionalAmount) * HighestFactor
+ */
 async function saveSupplierProductCosts(
   transaction,
   {
@@ -228,7 +235,6 @@ async function saveSupplierProductCosts(
       !Number.isFinite(highestFactor) ||
       highestFactor <= 0 ||
       !Number.isFinite(additionalAmount) ||
-      additionalAmount < 0 ||
       !Number.isFinite(costPrice) ||
       costPrice <= 0
     ) {
@@ -277,11 +283,7 @@ async function saveSupplierProductCosts(
         .input("exchangeId", sql.BigInt, exchangeId)
         .input("exchangePrice", sql.Decimal(18, 3), roundTo(exchangePrice, 3))
         .input("highestFactor", sql.Decimal(18, 6), highestFactor)
-        .input(
-          "additionalAmount",
-          sql.Decimal(18, 4),
-          additionalAmount,
-        )
+        .input("additionalAmount", sql.Decimal(18, 4), additionalAmount)
         .input("previousCost", sql.Decimal(18, 3), previousCost)
         .input("newCost", sql.Decimal(18, 3), costPrice)
         .input("effectiveDate", sql.Date, effectiveDate)
@@ -322,11 +324,7 @@ async function saveSupplierProductCosts(
         .input("exchangeId", sql.BigInt, exchangeId)
         .input("exchangePrice", sql.Decimal(18, 3), roundTo(exchangePrice, 3))
         .input("highestFactor", sql.Decimal(18, 6), highestFactor)
-        .input(
-          "additionalAmount",
-          sql.Decimal(18, 4),
-          additionalAmount,
-        )
+        .input("additionalAmount", sql.Decimal(18, 4), additionalAmount)
         .input("costPrice", sql.Decimal(18, 3), costPrice)
         .input("effectiveDate", sql.Date, effectiveDate)
         .query(`
@@ -348,11 +346,7 @@ async function saveSupplierProductCosts(
         .input("exchangeId", sql.BigInt, exchangeId)
         .input("exchangePrice", sql.Decimal(18, 3), roundTo(exchangePrice, 3))
         .input("highestFactor", sql.Decimal(18, 6), highestFactor)
-        .input(
-          "additionalAmount",
-          sql.Decimal(18, 4),
-          additionalAmount,
-        )
+        .input("additionalAmount", sql.Decimal(18, 4), additionalAmount)
         .input("costPrice", sql.Decimal(18, 3), costPrice)
         .input("effectiveDate", sql.Date, effectiveDate)
         .query(`
@@ -380,6 +374,7 @@ async function saveSupplierProductCosts(
     }
   }
 }
+
 
 /* -------------------------------------------------------------------------- */
 /* Main Recalculation                                                         */
@@ -493,158 +488,178 @@ export async function recalculateExchangeCosts(exchangeId) {
       /* Active supplier factors                                              */
       /* -------------------------------------------------------------------- */
 
-      const factorResult = await getRequest(transaction)
-        .input("productId", sql.BigInt, productId)
-        .input("effectiveDate", sql.Date, effectiveDate)
-        .query(`
-          SELECT
-            sf.SupplierId,
-            sfp.Id AS FactorProductId,
-            sfp.BaseFactor,
-            sfp.BaseAdditionalAmount,
-            MAX(sfo.Factor) AS HighestBranchFactor,
-            MAX(sfo.AdditionalAmount) AS HighestBranchAdditionalAmount
-          FROM dbo.CostProductSuppliers cps
-          INNER JOIN dbo.SupplierFactors sf
-            ON sf.SupplierId = cps.SupplierId
-           AND sf.StartDate <= @effectiveDate
-           AND (sf.EndDate IS NULL OR sf.EndDate >= @effectiveDate)
-          INNER JOIN dbo.SupplierFactorProducts sfp
-            ON sfp.SupplierFactorId = sf.Id
-           AND sfp.ProductId = cps.ProductId
-          LEFT JOIN dbo.SupplierFactorBranchOverrides sfo
-            ON sfo.SupplierFactorProductId = sfp.Id
-          WHERE cps.ProductId = @productId
-            AND cps.IsActive = 1
-          GROUP BY
-            sf.SupplierId,
-            sfp.Id,
-            sfp.BaseFactor,
-            sfp.BaseAdditionalAmount;
-        `);
 
-      if (!factorResult.recordset.length) {
-        skippedProducts.push({
-          productId,
-          productName: product.ProductName,
-          reason: "NO_ACTIVE_SUPPLIER_FACTOR",
-          message: "لا يوجد معامل مورد فعال لهذا المنتج حتى الآن",
-        });
+const factorResult = await getRequest(transaction)
+  .input("productId", sql.BigInt, productId)
+  .input("effectiveDate", sql.Date, effectiveDate)
+  .query(`
+    SELECT
+      sf.SupplierId,
+      sfp.Id AS FactorProductId,
+      sfp.BaseFactor AS Factor,
+      ISNULL(sfp.BaseAdditionalAmount, 0) AS AdditionalAmount,
+      CAST(NULL AS INT) AS BranchId,
+      'BASE' AS FactorSource
+    FROM dbo.CostProductSuppliers cps
+    INNER JOIN dbo.SupplierFactors sf
+      ON sf.SupplierId = cps.SupplierId
+     AND sf.StartDate <= @effectiveDate
+     AND (sf.EndDate IS NULL OR sf.EndDate >= @effectiveDate)
+    INNER JOIN dbo.SupplierFactorProducts sfp
+      ON sfp.SupplierFactorId = sf.Id
+     AND sfp.ProductId = cps.ProductId
+    WHERE cps.ProductId = @productId
+      AND cps.IsActive = 1
 
-        console.warn(
-          `Skipping cost recalculation for product ${productId}: ${product.ProductName} - no active supplier factor`,
-        );
-        continue;
-      }
+    UNION ALL
 
-      const supplierFactors = factorResult.recordset.map((row) => {
-        const baseFactor = toNumber(row.BaseFactor);
-        const branchFactor = toNumber(row.HighestBranchFactor, 0);
+    SELECT
+      sf.SupplierId,
+      sfp.Id AS FactorProductId,
+      sfo.Factor,
+      ISNULL(sfo.AdditionalAmount, 0) AS AdditionalAmount,
+      sfo.BranchId,
+      'BRANCH' AS FactorSource
+    FROM dbo.CostProductSuppliers cps
+    INNER JOIN dbo.SupplierFactors sf
+      ON sf.SupplierId = cps.SupplierId
+     AND sf.StartDate <= @effectiveDate
+     AND (sf.EndDate IS NULL OR sf.EndDate >= @effectiveDate)
+    INNER JOIN dbo.SupplierFactorProducts sfp
+      ON sfp.SupplierFactorId = sf.Id
+     AND sfp.ProductId = cps.ProductId
+    INNER JOIN dbo.SupplierFactorBranchOverrides sfo
+      ON sfo.SupplierFactorProductId = sfp.Id
+    WHERE cps.ProductId = @productId
+      AND cps.IsActive = 1;
+  `);
 
-        const baseAdditionalAmount = toNumber(
-          row.BaseAdditionalAmount,
-          0,
-        );
-        const branchAdditionalAmount = toNumber(
-          row.HighestBranchAdditionalAmount,
-          0,
-        );
 
-        const highestFactor = Math.max(baseFactor, branchFactor);
-        const additionalAmount = Math.max(
-          baseAdditionalAmount,
-          branchAdditionalAmount,
-        );
+    
+if (!factorResult.recordset.length) {
+  skippedProducts.push({
+    productId,
+    productName: product.ProductName,
+    reason: "NO_ACTIVE_SUPPLIER_FACTOR",
+    message: "لا يوجد معامل مورد فعال لهذا المنتج حتى الآن",
+  });
 
-        if (
-          !Number.isFinite(additionalAmount) ||
-          additionalAmount < 0
-        ) {
-          throw new Error(
-            `المبلغ الإضافي غير صحيح للمورد رقم ${row.SupplierId}`,
-          );
-        }
+  console.warn(
+    `Skipping cost recalculation for product ${productId}: ${product.ProductName} - no active supplier factor`,
+  );
 
-        return {
-          SupplierId: Number(row.SupplierId),
-          HighestFactor: highestFactor,
-          AdditionalAmount: additionalAmount,
-        };
-      });
+  continue;
+}
 
-      /* Validate supplier factors */
-      for (const supplier of supplierFactors) {
-        if (
-          !Number.isFinite(supplier.HighestFactor) ||
-          supplier.HighestFactor <= 0
-        ) {
-          throw new Error(
-            `معامل المورد غير صحيح للمنتج: ${product.ProductName}`,
-          );
-        }
-      }
+/*
+ * حساب التكلفة الفعلية لكل سجل:
+ * (سعر البورصة + المبلغ الإضافي) × المعامل
+ */
+const branchCosts = factorResult.recordset.map((row) => {
+  const factor = toNumber(row.Factor);
+  const additionalAmount = toNumber(row.AdditionalAmount, 0);
 
-      /* Calculate actual cost for every supplier */
-      const supplierCosts = supplierFactors.map((supplier) => ({
-        ...supplier,
-        CostPrice: roundTo(
-          (exchangePrice + supplier.AdditionalAmount) *
-            supplier.HighestFactor,
-          3,
-        ),
-      }));
+  if (!Number.isFinite(factor) || factor <= 0) {
+    throw new Error(
+      `معامل المورد غير صحيح للمنتج ${product.ProductName} والمورد ${row.SupplierId}`,
+    );
+  }
 
-      if (
-        supplierCosts.some(
-          (supplier) =>
-            !Number.isFinite(supplier.CostPrice) ||
-            supplier.CostPrice <= 0,
-        )
-      ) {
-        throw new Error(
-          `تعذر حساب تكلفة المورد للمنتج: ${product.ProductName}`,
-        );
-      }
+  if (!Number.isFinite(additionalAmount)) {
+    throw new Error(
+      `المبلغ الإضافي غير صحيح للمورد رقم ${row.SupplierId}`,
+    );
+  }
 
-      /*
-       * التكلفة الأساسية هي أعلى تكلفة فعلية بين الموردين،
-       * وليس أعلى معامل فقط.
-       */
-      const unitCost = Math.max(
-        ...supplierCosts.map((supplier) => supplier.CostPrice),
-      );
+  const costPrice = roundTo(
+    (exchangePrice + additionalAmount) * factor,
+    3,
+  );
 
-      if (!Number.isFinite(unitCost) || unitCost <= 0) {
-        throw new Error(
-          `تعذر حساب تكلفة المنتج: ${product.ProductName}`,
-        );
-      }
+  if (!Number.isFinite(costPrice) || costPrice <= 0) {
+    throw new Error(
+      `التكلفة المحسوبة غير صحيحة للمنتج ${product.ProductName} والمورد ${row.SupplierId}`,
+    );
+  }
 
-      /* Save individual supplier costs */
-      await saveSupplierProductCosts(transaction, {
-        productId,
-        supplierFactors: supplierCosts,
-        exchangeId: sourceExchangeId,
-        exchangePrice,
-        effectiveDate,
-      });
+  return {
+    SupplierId: Number(row.SupplierId),
+    FactorProductId: Number(row.FactorProductId),
+    BranchId: row.BranchId == null ? null : Number(row.BranchId),
+    FactorSource: row.FactorSource,
+    HighestFactor: factor,
+    AdditionalAmount: additionalAmount,
+    CostPrice: costPrice,
+  };
+});
 
-      /* Save main poultry product cost */
-      const costRecord = {
-        productId,
-        recipeId: null,
-        totalCost: unitCost,
-        outputQuantity: 1,
-        outputUnit: product.BaseUnit,
-        unitCost,
-        effectiveDate,
-        changeReason: "COMPONENT_COST_CHANGED",
-        calculationItems: [],
-      };
+/*
+ * اختيار أعلى تكلفة فعلية لكل مورد.
+ * لا نفصل المعامل عن المبلغ الإضافي.
+ */
+const supplierCostMap = new Map();
 
-      await saveEffectiveCost(transaction, costRecord);
-      calculatedCosts.set(productId, costRecord);
-      poultryIds.push(productId);
+for (const candidate of branchCosts) {
+  const supplierId = candidate.SupplierId;
+  const current = supplierCostMap.get(supplierId);
+
+  if (!current || candidate.CostPrice > current.CostPrice) {
+    supplierCostMap.set(supplierId, candidate);
+  }
+}
+
+const supplierCosts = [...supplierCostMap.values()];
+
+if (!supplierCosts.length) {
+  throw new Error(
+    `لم يتم العثور على تكلفة فعلية لأي مورد للمنتج: ${product.ProductName}`,
+  );
+}
+
+/*
+ * التكلفة الأساسية للمنتج:
+ * أعلى تكلفة مورد، بعد اختيار أعلى فرع فعلي لكل مورد.
+ */
+const highestSupplierCost = supplierCosts.reduce(
+  (highest, supplier) =>
+    supplier.CostPrice > highest.CostPrice ? supplier : highest,
+  supplierCosts[0],
+);
+
+const unitCost = roundTo(highestSupplierCost.CostPrice, 3);
+
+if (!Number.isFinite(unitCost) || unitCost <= 0) {
+  throw new Error(
+    `تعذر حساب تكلفة المنتج: ${product.ProductName}`,
+  );
+}
+
+/* حفظ أعلى تكلفة فعلية لكل مورد */
+await saveSupplierProductCosts(transaction, {
+  productId,
+  supplierFactors: supplierCosts,
+  exchangeId: sourceExchangeId,
+  exchangePrice,
+  effectiveDate,
+});
+
+/* حفظ أعلى تكلفة بين جميع الموردين كتكلفة المنتج الأساسية */
+const costRecord = {
+  productId,
+  recipeId: null,
+  totalCost: unitCost,
+  outputQuantity: 1,
+  outputUnit: product.BaseUnit,
+  unitCost,
+  effectiveDate,
+  changeReason: "COMPONENT_COST_CHANGED",
+  calculationItems: [],
+};
+
+await saveEffectiveCost(transaction, costRecord);
+calculatedCosts.set(productId, costRecord);
+poultryIds.push(productId);
+
     }
 
     /* 5. Discover dependent manufactured products */

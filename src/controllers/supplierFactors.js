@@ -9,7 +9,10 @@ import { recalculateExchangeCosts } from "../services/costRecalculationService.j
 const normalizeId = (value) => String(value ?? "").trim();
 
 const normalizeText = (value) =>
-  String(value ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+  String(value ?? "")
+    .trim()
+    .replace(/\s+/g, " ")
+    .toLowerCase();
 
 const getProductKey = (product) => {
   const itemean = normalizeId(product?.itemean);
@@ -36,8 +39,7 @@ const isValidDate = (value) => {
   const date = new Date(`${value}T00:00:00.000Z`);
 
   return (
-    !Number.isNaN(date.getTime()) &&
-    date.toISOString().slice(0, 10) === value
+    !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value
   );
 };
 
@@ -50,15 +52,7 @@ const sanitizeFileName = (value = "") =>
     .replace(/[\\/:*?"<>|]/g, "-")
     .replace(/\s+/g, "_");
 
-const ALLOWED_EXTENSIONS = [
-  "jpg",
-  "jpeg",
-  "png",
-  "webp",
-  "pdf",
-  "xls",
-  "xlsx",
-];
+const ALLOWED_EXTENSIONS = ["jpg", "jpeg", "png", "webp", "pdf", "xls", "xlsx"];
 
 const MAX_ATTACHMENT_SIZE = 20 * 1024 * 1024;
 
@@ -69,7 +63,7 @@ const normalizeAdditionalAmount = (value, defaultValue = 0) => {
 
   const amount = Number(value);
 
-  return Number.isFinite(amount) && amount >= 0 ? amount : null;
+  return Number.isFinite(amount) ? amount : null;
 };
 
 const normalizeFactor = (value, defaultValue = null) => {
@@ -138,9 +132,7 @@ function getNextcloudHeaders() {
 }
 
 const getSupplierFactorsRootFolder = () =>
-  [nextcloudConfig.rootFolder, "SupplierFactors"]
-    .filter(Boolean)
-    .join("/");
+  [nextcloudConfig.rootFolder, "SupplierFactors"].filter(Boolean).join("/");
 
 const getWebDavUrl = (relativePath = "") => {
   const baseUrl = nextcloudConfig.webDavUrl.replace(/\/+$/, "");
@@ -161,9 +153,7 @@ const ensureNextcloudDirectories = async (relativeDirectory) => {
   let currentPath = "";
 
   for (const part of parts) {
-    currentPath = currentPath
-      ? `${currentPath}/${part}`
-      : part;
+    currentPath = currentPath ? `${currentPath}/${part}` : part;
 
     const response = await fetch(getWebDavUrl(currentPath), {
       method: "MKCOL",
@@ -186,8 +176,7 @@ const uploadToNextcloud = async ({
   buffer,
   mimeType,
 }) => {
-  const relativeDirectory =
-    `${getSupplierFactorsRootFolder()}/${supplierId}`;
+  const relativeDirectory = `${getSupplierFactorsRootFolder()}/${supplierId}`;
 
   const relativePath = `${relativeDirectory}/${fileName}`;
 
@@ -303,11 +292,7 @@ const getActiveRetailSuppliers = async () => {
  * HighestFactor مخزن للتوافق مع الاستخدامات الحالية.
  * القيمة المحسوبة دائمًا هي MAX(BaseFactor, أعلى معامل فرع).
  */
-const recalculateHighestFactor = async (
-  request,
-  periodId,
-  productId,
-) => {
+const recalculateHighestFactor = async (request, periodId, productId) => {
   request.input("periodId", sql.BigInt, periodId);
   request.input("productId", sql.BigInt, productId);
 
@@ -391,9 +376,7 @@ class SupplierFactorsController {
       }
 
       for (const product of products) {
-        const supplier = supplierMap.get(
-          normalizeId(product.SupplierId),
-        );
+        const supplier = supplierMap.get(normalizeId(product.SupplierId));
 
         if (!supplier) continue;
 
@@ -550,10 +533,7 @@ class SupplierFactorsController {
 
         supplier.products.push(item);
 
-        productMapBySupplier.set(
-          `${supplierId}:${product.ProductId}`,
-          item,
-        );
+        productMapBySupplier.set(`${supplierId}:${product.ProductId}`, item);
       }
 
       const periodMap = new Map();
@@ -586,9 +566,9 @@ class SupplierFactorsController {
           overrides: {},
           additionalAmountOverrides: {},
 
-          productsSnapshot: supplier.products.map(
-            (product) => ({ ...product }),
-          ),
+          productsSnapshot: supplier.products.map((product) => ({
+            ...product,
+          })),
 
           attachment: null,
         };
@@ -601,9 +581,7 @@ class SupplierFactorsController {
       const periodProductMap = new Map();
 
       for (const row of factorsResult.recordset) {
-        const period = periodMap.get(
-          String(row.SupplierFactorId),
-        );
+        const period = periodMap.get(String(row.SupplierFactorId));
 
         if (!period) continue;
 
@@ -613,29 +591,24 @@ class SupplierFactorsController {
 
         if (!product) continue;
 
-        period.productFactors[product.key] =
-          Number(row.BaseFactor);
+        period.productFactors[product.key] = Number(row.BaseFactor);
 
-        period.productAdditionalAmounts[product.key] =
-          Number(row.BaseAdditionalAmount ?? 0);
+        period.productAdditionalAmounts[product.key] = Number(
+          row.BaseAdditionalAmount ?? 0,
+        );
 
         period.productTypes[product.key] = String(
           row.ExchangeType || "WHITE",
         ).toLowerCase();
 
-        periodProductMap.set(
-          String(row.SupplierFactorProductId),
-          {
-            period,
-            product,
-          },
-        );
+        periodProductMap.set(String(row.SupplierFactorProductId), {
+          period,
+          product,
+        });
       }
 
       for (const row of overridesResult.recordset) {
-        const item = periodProductMap.get(
-          String(row.SupplierFactorProductId),
-        );
+        const item = periodProductMap.get(String(row.SupplierFactorProductId));
 
         if (!item) continue;
 
@@ -651,20 +624,17 @@ class SupplierFactorsController {
           period.additionalAmountOverrides[product.key] = {};
         }
 
-        period.overrides[product.key][branchId] =
-          Number(row.Factor);
+        period.overrides[product.key][branchId] = Number(row.Factor);
 
-        period.additionalAmountOverrides[product.key][branchId] =
-          Number(row.AdditionalAmount ?? 0);
+        period.additionalAmountOverrides[product.key][branchId] = Number(
+          row.AdditionalAmount ?? 0,
+        );
       }
 
       const attachmentMap = new Map();
 
       for (const attachment of attachmentsResult.recordset) {
-        attachmentMap.set(
-          String(attachment.SupplierFactorId),
-          attachment,
-        );
+        attachmentMap.set(String(attachment.SupplierFactorId), attachment);
       }
 
       for (const [periodId, period] of periodMap) {
@@ -753,9 +723,9 @@ class SupplierFactorsController {
         (async () => {
           const pool = await retailPoolPromise;
 
-          const result = await pool.request()
-            .input("supplierId", sql.Int, supplierId)
-            .query(`
+          const result = await pool
+            .request()
+            .input("supplierId", sql.Int, supplierId).query(`
               SELECT TOP (1)
                 supplierno AS id,
                 LTRIM(RTRIM(a_name)) AS name
@@ -784,8 +754,7 @@ class SupplierFactorsController {
         });
       }
 
-      const storedName =
-        `${sanitizeFileName(supplier.name)}_${startDate}.${extension}`;
+      const storedName = `${sanitizeFileName(supplier.name)}_${startDate}.${extension}`;
 
       uploadedPath = await uploadToNextcloud({
         supplierId,
@@ -824,9 +793,7 @@ class SupplierFactorsController {
 
       if (
         latestPeriod &&
-        startDate <= new Date(latestPeriod.StartDate)
-          .toISOString()
-          .slice(0, 10)
+        startDate <= new Date(latestPeriod.StartDate).toISOString().slice(0, 10)
       ) {
         await transaction.rollback();
 
@@ -838,14 +805,12 @@ class SupplierFactorsController {
 
         return res.status(400).json({
           success: false,
-          message:
-            "تاريخ بداية الفترة الجديدة يجب أن يكون بعد بداية آخر فترة",
+          message: "تاريخ بداية الفترة الجديدة يجب أن يكون بعد بداية آخر فترة",
         });
       }
 
       if (latestPeriod) {
-        await request
-          .input("previousPeriodId", sql.BigInt, latestPeriod.Id)
+        await request.input("previousPeriodId", sql.BigInt, latestPeriod.Id)
           .query(`
             UPDATE dbo.SupplierFactors
             SET
@@ -878,9 +843,7 @@ class SupplierFactorsController {
       /* نسخ معاملات المنتجات والفروع من آخر فترة */
 
       if (latestPeriod) {
-        await request
-          .input("newPeriodId", sql.BigInt, periodId)
-          .query(`
+        await request.input("newPeriodId", sql.BigInt, periodId).query(`
             INSERT INTO dbo.SupplierFactorProducts (
               SupplierFactorId,
               ProductId,
@@ -926,9 +889,7 @@ class SupplierFactorsController {
 
       /* حفظ المرفق */
 
-      await request
-        .input("attachmentPeriodId", sql.BigInt, periodId)
-        .query(`
+      await request.input("attachmentPeriodId", sql.BigInt, periodId).query(`
           INSERT INTO dbo.SupplierFactorAttachments (
             SupplierFactorId,
             OriginalName,
@@ -1178,10 +1139,7 @@ class SupplierFactorsController {
       return res.status(200).json({
         success: true,
 
-        message: getSaveMessage(
-          "تم حفظ معاملات المنتجات بنجاح",
-          recalculation,
-        ),
+        message: getSaveMessage("تم حفظ معاملات المنتجات بنجاح", recalculation),
 
         ...recalculation,
       });
@@ -1215,11 +1173,10 @@ class SupplierFactorsController {
         "factor",
       );
 
-      const hasAdditionalAmount =
-        Object.prototype.hasOwnProperty.call(
-          req.body,
-          "additionalAmount",
-        );
+      const hasAdditionalAmount = Object.prototype.hasOwnProperty.call(
+        req.body,
+        "additionalAmount",
+      );
 
       if (
         !Number.isInteger(periodId) ||
@@ -1234,9 +1191,7 @@ class SupplierFactorsController {
         });
       }
 
-      const factor = hasFactor
-        ? normalizeFactor(req.body.factor)
-        : undefined;
+      const factor = hasFactor ? normalizeFactor(req.body.factor) : undefined;
 
       const additionalAmount = hasAdditionalAmount
         ? normalizeAdditionalAmount(req.body.additionalAmount)
@@ -1269,11 +1224,7 @@ class SupplierFactorsController {
       }
 
       if (hasAdditionalAmount) {
-        request.input(
-          "additionalAmount",
-          sql.Decimal(18, 4),
-          additionalAmount,
-        );
+        request.input("additionalAmount", sql.Decimal(18, 4), additionalAmount);
 
         sets.push("BaseAdditionalAmount = @additionalAmount");
       }
@@ -1289,8 +1240,7 @@ class SupplierFactorsController {
         SELECT @@ROWCOUNT AS UpdatedCount;
       `);
 
-      const updatedCount =
-        result.recordsets?.[0]?.[0]?.UpdatedCount ?? 0;
+      const updatedCount = result.recordsets?.[0]?.[0]?.UpdatedCount ?? 0;
 
       if (!updatedCount) {
         return res.status(404).json({
@@ -1300,11 +1250,7 @@ class SupplierFactorsController {
       }
 
       if (hasFactor) {
-        await recalculateHighestFactor(
-          pool.request(),
-          periodId,
-          productId,
-        );
+        await recalculateHighestFactor(pool.request(), periodId, productId);
       }
 
       const recalculation = await runRecalculationAfterSave();
@@ -1312,10 +1258,7 @@ class SupplierFactorsController {
       return res.status(200).json({
         success: true,
 
-        message: getSaveMessage(
-          "تم تعديل بيانات المنتج بنجاح",
-          recalculation,
-        ),
+        message: getSaveMessage("تم تعديل بيانات المنتج بنجاح", recalculation),
 
         ...recalculation,
       });
@@ -1344,11 +1287,10 @@ class SupplierFactorsController {
         "factor",
       );
 
-      const hasAdditionalAmount =
-        Object.prototype.hasOwnProperty.call(
-          req.body,
-          "additionalAmount",
-        );
+      const hasAdditionalAmount = Object.prototype.hasOwnProperty.call(
+        req.body,
+        "additionalAmount",
+      );
 
       if (
         !Number.isInteger(periodId) ||
@@ -1385,9 +1327,9 @@ class SupplierFactorsController {
 
       const pool = await retailPoolPromise;
 
-      const branchResult = await pool.request()
-        .input("branchId", sql.Int, branchId)
-        .query(`
+      const branchResult = await pool
+        .request()
+        .input("branchId", sql.Int, branchId).query(`
           SELECT TOP (1)
             branch
           FROM dbo.sys_branch
@@ -1402,10 +1344,10 @@ class SupplierFactorsController {
         });
       }
 
-      const productResult = await pool.request()
+      const productResult = await pool
+        .request()
         .input("periodId", sql.BigInt, periodId)
-        .input("productId", sql.BigInt, productId)
-        .query(`
+        .input("productId", sql.BigInt, productId).query(`
           SELECT
             Id,
             BaseFactor,
@@ -1424,14 +1366,10 @@ class SupplierFactorsController {
         });
       }
 
-      const currentResult = await pool.request()
-        .input(
-          "supplierFactorProductId",
-          sql.BigInt,
-          factorProduct.Id,
-        )
-        .input("branchId", sql.Int, branchId)
-        .query(`
+      const currentResult = await pool
+        .request()
+        .input("supplierFactorProductId", sql.BigInt, factorProduct.Id)
+        .input("branchId", sql.Int, branchId).query(`
           SELECT TOP (1)
             Factor,
             AdditionalAmount
@@ -1452,8 +1390,8 @@ class SupplierFactorsController {
         ? requestedAdditional
         : Number(
             current?.AdditionalAmount ??
-            factorProduct.BaseAdditionalAmount ??
-            0,
+              factorProduct.BaseAdditionalAmount ??
+              0,
           );
 
       const baseFactor = Number(factorProduct.BaseFactor);
@@ -1469,18 +1407,10 @@ class SupplierFactorsController {
       const saveRequest = pool.request();
 
       saveRequest
-        .input(
-          "supplierFactorProductId",
-          sql.BigInt,
-          factorProduct.Id,
-        )
+        .input("supplierFactorProductId", sql.BigInt, factorProduct.Id)
         .input("branchId", sql.Int, branchId)
         .input("factor", sql.Decimal(18, 6), finalFactor)
-        .input(
-          "additionalAmount",
-          sql.Decimal(18, 4),
-          finalAdditionalAmount,
-        );
+        .input("additionalAmount", sql.Decimal(18, 4), finalAdditionalAmount);
 
       if (isDefault) {
         await saveRequest.query(`
@@ -1525,21 +1455,14 @@ class SupplierFactorsController {
         `);
       }
 
-      await recalculateHighestFactor(
-        pool.request(),
-        periodId,
-        productId,
-      );
+      await recalculateHighestFactor(pool.request(), periodId, productId);
 
       const recalculation = await runRecalculationAfterSave();
 
       return res.status(200).json({
         success: true,
 
-        message: getSaveMessage(
-          "تم حفظ تعديلات الفرع بنجاح",
-          recalculation,
-        ),
+        message: getSaveMessage("تم حفظ تعديلات الفرع بنجاح", recalculation),
 
         ...recalculation,
 
@@ -1585,11 +1508,11 @@ class SupplierFactorsController {
 
       const pool = await retailPoolPromise;
 
-      await pool.request()
+      await pool
+        .request()
         .input("periodId", sql.BigInt, periodId)
         .input("productId", sql.BigInt, productId)
-        .input("branchId", sql.Int, branchId)
-        .query(`
+        .input("branchId", sql.Int, branchId).query(`
           DELETE sfb
           FROM dbo.SupplierFactorBranchOverrides sfb
           INNER JOIN dbo.SupplierFactorProducts sfp
@@ -1599,11 +1522,7 @@ class SupplierFactorsController {
             AND sfb.BranchId = @branchId;
         `);
 
-      await recalculateHighestFactor(
-        pool.request(),
-        periodId,
-        productId,
-      );
+      await recalculateHighestFactor(pool.request(), periodId, productId);
 
       const recalculation = await runRecalculationAfterSave();
 
@@ -1723,27 +1642,21 @@ class SupplierFactorsController {
             END AS HighestFactor
         ) factors
 
-        OUTER APPLY (
-          SELECT
-            MAX(sfb.AdditionalAmount) AS MaxBranchAdditionalAmount
-          FROM dbo.SupplierFactorBranchOverrides sfb
-          WHERE sfb.SupplierFactorProductId = sfp.Id
-        ) branchAmounts
+CROSS APPLY (
+  SELECT
+    MAX(AdditionalAmount) AS HighestAdditionalAmount
+  FROM (
+    SELECT
+      ISNULL(sfp.BaseAdditionalAmount, 0) AS AdditionalAmount
 
-        CROSS APPLY (
-          SELECT
-            CASE
-              WHEN ISNULL(
-                branchAmounts.MaxBranchAdditionalAmount,
-                0
-              ) > ISNULL(sfp.BaseAdditionalAmount, 0)
-                THEN ISNULL(
-                  branchAmounts.MaxBranchAdditionalAmount,
-                  0
-                )
-              ELSE ISNULL(sfp.BaseAdditionalAmount, 0)
-            END AS HighestAdditionalAmount
-        ) amounts
+    UNION ALL
+
+    SELECT
+      ISNULL(sfb.AdditionalAmount, 0)
+    FROM dbo.SupplierFactorBranchOverrides sfb
+    WHERE sfb.SupplierFactorProductId = sfp.Id
+  ) AS AllAmounts
+) amounts
 
         WHERE de.ExchangeDate = @date
           AND (
@@ -1777,8 +1690,7 @@ class SupplierFactorsController {
       const rows = result.recordset.map((row) => ({
         supplierId: row.SupplierId,
 
-        supplierName:
-          supplierNames.get(normalizeId(row.SupplierId)) || "",
+        supplierName: supplierNames.get(normalizeId(row.SupplierId)) || "",
 
         productId: row.ProductId,
         itemean: normalizeId(row.Itemean),
@@ -1794,9 +1706,7 @@ class SupplierFactorsController {
 
         highestFactor: Number(row.HighestFactor),
 
-        additionalAmount: Number(
-          row.HighestAdditionalAmount ?? 0,
-        ),
+        additionalAmount: Number(row.HighestAdditionalAmount ?? 0),
 
         cost: Number(row.CostPrice),
       }));
@@ -1834,9 +1744,9 @@ class SupplierFactorsController {
 
       const pool = await retailPoolPromise;
 
-      const result = await pool.request()
-        .input("periodId", sql.BigInt, periodId)
-        .query(`
+      const result = await pool
+        .request()
+        .input("periodId", sql.BigInt, periodId).query(`
           SELECT TOP (1)
             OriginalName,
             MimeType,
@@ -1854,13 +1764,10 @@ class SupplierFactorsController {
         });
       }
 
-      const response = await fetch(
-        getWebDavUrl(attachment.WebDavPath),
-        {
-          method: "GET",
-          headers: getNextcloudHeaders(),
-        },
-      );
+      const response = await fetch(getWebDavUrl(attachment.WebDavPath), {
+        method: "GET",
+        headers: getNextcloudHeaders(),
+      });
 
       if (!response.ok) {
         return res.status(502).json({
@@ -1869,13 +1776,9 @@ class SupplierFactorsController {
         });
       }
 
-      const buffer = Buffer.from(
-        await response.arrayBuffer(),
-      );
+      const buffer = Buffer.from(await response.arrayBuffer());
 
-      const safeName = encodeURIComponent(
-        attachment.OriginalName,
-      );
+      const safeName = encodeURIComponent(attachment.OriginalName);
 
       res.setHeader(
         "Content-Type",
@@ -1891,10 +1794,7 @@ class SupplierFactorsController {
 
       return res.status(200).send(buffer);
     } catch (error) {
-      console.error(
-        "Download supplier factor attachment error:",
-        error,
-      );
+      console.error("Download supplier factor attachment error:", error);
 
       return res.status(500).json({
         success: false,
