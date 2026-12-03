@@ -251,6 +251,21 @@ function bindPerson(request, body) {
   );
 
   request.input(
+    "guarantorNationalIdNumber",
+    sql.NVarChar(50),
+    clean(body.guarantor_national_id_number),
+  );
+
+  request.input(
+    "hasGuarantorNationalIdNumber",
+    sql.Bit,
+    Object.prototype.hasOwnProperty.call(
+      body,
+      "guarantor_national_id_number",
+    ),
+  );
+
+  request.input(
     "birthDate",
     sql.Date,
     parseDate(body.birth_date),
@@ -1390,6 +1405,7 @@ export async function getSecurityRecords(req, res) {
 
           p.name,
           p.national_id_number,
+          p.guarantor_national_id_number,
           p.birth_date,
           p.birth_place,
           p.job,
@@ -1662,6 +1678,7 @@ export async function getSecurityRecords(req, res) {
 
             OR ISNULL(r.name, N'') LIKE @search
             OR ISNULL(r.national_id_number, N'') LIKE @search
+            OR ISNULL(r.guarantor_national_id_number, N'') LIKE @search
             OR ISNULL(r.area, N'') LIKE @search
             OR ISNULL(r.governorate, N'') LIKE @search
 
@@ -1996,6 +2013,7 @@ export async function createSecurityRecord(req, res) {
       INSERT INTO dbo.security_persons (
         name,
         national_id_number,
+        guarantor_national_id_number,
         birth_date,
         birth_place,
         job,
@@ -2016,6 +2034,7 @@ export async function createSecurityRecord(req, res) {
       VALUES (
         @name,
         @nationalId,
+        @guarantorNationalIdNumber,
         @birthDate,
         @birthPlace,
         @job,
@@ -2120,6 +2139,7 @@ export async function createSecurityRecord(req, res) {
       message: "تمت إضافة السجل بنجاح.",
       id: personId,
       area: clean(body.area),
+      guarantor_national_id_number: clean(body.guarantor_national_id_number),
       security_status: securityStatus,
       file_type: fileType,
       synchronization,
@@ -2185,6 +2205,7 @@ export const updateSecurityRecord = async (req, res) => {
         SELECT TOP 1
           id,
           security_situation,
+          guarantor_national_id_number,
           notes
         FROM dbo.security_persons WITH (UPDLOCK, HOLDLOCK)
         WHERE
@@ -2231,6 +2252,11 @@ export const updateSecurityRecord = async (req, res) => {
       UPDATE dbo.security_persons
       SET
         name = @name,
+        guarantor_national_id_number = CASE
+          WHEN @hasGuarantorNationalIdNumber = 1
+            THEN @guarantorNationalIdNumber
+          ELSE guarantor_national_id_number
+        END,
         birth_date = @birthDate,
         birth_place = @birthPlace,
         job = @job,
@@ -2277,6 +2303,10 @@ export const updateSecurityRecord = async (req, res) => {
       data: {
         id: existingPerson.id,
         national_id_number: nationalId,
+        guarantor_national_id_number:
+          body.guarantor_national_id_number === undefined
+            ? clean(existingPerson.guarantor_national_id_number)
+            : clean(body.guarantor_national_id_number),
         area: clean(body.area),
         security_status: newStatus,
       },
