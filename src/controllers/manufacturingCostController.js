@@ -1043,43 +1043,41 @@ class ManufacturingCostController {
   /* Retail Product Lookup                                                    */
   /* ------------------------------------------------------------------------ */
 
+  static async getProductByBarcode(req, res) {
+    try {
+      const pool = await getRetailPool();
 
-static async getProductByBarcode(req, res) {
-  try {
-    const pool = await getRetailPool();
+      // =========================================================
+      // 0. تجهيز قيمة البحث
+      // =========================================================
 
-    // =========================================================
-    // 0. تجهيز قيمة البحث
-    // =========================================================
+      const search = toText(req.params.barcode);
 
-    const search = toText(req.params.barcode);
+      const isScaleCode = /^\d{1,5}$/.test(search);
 
-    const isScaleCode = /^\d{1,5}$/.test(search);
+      // مثال:
+      // 10320 => 23103200000
+      // 12345 => 23123450000
+      const normalizedSearch = isScaleCode
+        ? `23${search.padStart(5, "0")}00000`
+        : search;
 
-    // مثال:
-    // 10320 => 23103200000
-    // 12345 => 23123450000
-    const normalizedSearch = isScaleCode
-      ? `23${search.padStart(5, "0")}00000`
-      : search;
+      if (!search) {
+        return res.status(400).json({
+          success: false,
+          message: "من فضلك أدخل الباركود أو رقم الميزان أو اسم المنتج",
+        });
+      }
 
-    if (!search) {
-      return res.status(400).json({
-        success: false,
-        message: "من فضلك أدخل الباركود أو رقم الميزان أو اسم المنتج",
-      });
-    }
+      // =========================================================
+      // 1. البحث عن المنتج حسب الأولوية
+      // =========================================================
 
-    // =========================================================
-    // 1. البحث عن المنتج حسب الأولوية
-    // =========================================================
-
-    const result = await pool
-      .request()
-      .input("search", sql.NVarChar(250), search)
-      .input("normalizedSearch", sql.NVarChar(250), normalizedSearch)
-      .input("prefix", sql.NVarChar(251), `${normalizedSearch}%`)
-      .query(`
+      const result = await pool
+        .request()
+        .input("search", sql.NVarChar(250), search)
+        .input("normalizedSearch", sql.NVarChar(250), normalizedSearch)
+        .input("prefix", sql.NVarChar(251), `${normalizedSearch}%`).query(`
         ;WITH SearchResults AS (
 
           -- Itemean مباشر
@@ -1166,26 +1164,26 @@ static async getProductByBarcode(req, res) {
           i.a_name;
       `);
 
-    if (!result.recordset.length) {
-      return res.status(404).json({
-        success: false,
-        message: "لم يتم العثور على المنتج",
-      });
-    }
+      if (!result.recordset.length) {
+        return res.status(404).json({
+          success: false,
+          message: "لم يتم العثور على المنتج",
+        });
+      }
 
-    const item = result.recordset[0];
+      const item = result.recordset[0];
 
-    // =========================================================
-    // 2. جلب الوحدات وأكواد الميزان بالتوازي
-    // =========================================================
+      // =========================================================
+      // 2. جلب الوحدات وأكواد الميزان بالتوازي
+      // =========================================================
 
-    const [unitsResult, scalesResult] = await Promise.all([
-      pool
-        .request()
-        .input("itemean", sql.VarChar(50), item.itemean)
-        .input("search", sql.NVarChar(250), search)
-        .input("normalizedSearch", sql.NVarChar(250), normalizedSearch)
-        .query(`
+      const [unitsResult, scalesResult] = await Promise.all([
+        pool
+          .request()
+          .input("itemean", sql.VarChar(50), item.itemean)
+          .input("search", sql.NVarChar(250), search)
+          .input("normalizedSearch", sql.NVarChar(250), normalizedSearch)
+          .query(`
           SELECT
             iu.itemean,
             iu.unit,
@@ -1241,10 +1239,7 @@ static async getProductByBarcode(req, res) {
           ORDER BY iu.unit;
         `),
 
-      pool
-        .request()
-        .input("itemean", sql.VarChar(50), item.itemean)
-        .query(`
+        pool.request().input("itemean", sql.VarChar(50), item.itemean).query(`
           SELECT
             itemean,
             unit,
@@ -1255,60 +1250,57 @@ static async getProductByBarcode(req, res) {
 
           WHERE itemean = @itemean;
         `),
-    ]);
+      ]);
 
-    const units = unitsResult.recordset || [];
-    const scales = scalesResult.recordset || [];
+      const units = unitsResult.recordset || [];
+      const scales = scalesResult.recordset || [];
 
-    // =========================================================
-    // 3. تحديد وحدة الميزان المختارة
-    // =========================================================
+      // =========================================================
+      // 3. تحديد وحدة الميزان المختارة
+      // =========================================================
 
-    const selectedScale =
-      scales.find(
-        (scale) =>
-          toText(scale.scale_id) === search ||
-          toText(scale.barcode) === normalizedSearch ||
-          toText(scale.barcode) === search,
-      ) || {};
+      const selectedScale =
+        scales.find(
+          (scale) =>
+            toText(scale.scale_id) === search ||
+            toText(scale.barcode) === normalizedSearch ||
+            toText(scale.barcode) === search,
+        ) || {};
 
-    const selectedUnit =
-      units.find(
-        (unit) =>
-          selectedScale.unit != null &&
-          String(unit.unit) === String(selectedScale.unit) &&
-          (
-            !selectedScale.barcode ||
-            toText(unit.barcode) === toText(selectedScale.barcode)
-          ),
-      ) ||
-      units.find(
-        (unit) =>
-          toText(unit.barcode) === normalizedSearch ||
-          toText(unit.barcode) === search,
-      ) ||
-      units[0] ||
-      {};
+      const selectedUnit =
+        units.find(
+          (unit) =>
+            selectedScale.unit != null &&
+            String(unit.unit) === String(selectedScale.unit) &&
+            (!selectedScale.barcode ||
+              toText(unit.barcode) === toText(selectedScale.barcode)),
+        ) ||
+        units.find(
+          (unit) =>
+            toText(unit.barcode) === normalizedSearch ||
+            toText(unit.barcode) === search,
+        ) ||
+        units[0] ||
+        {};
 
-    // =========================================================
-    // 4. تحديد الباركود الفعلي
-    // =========================================================
+      // =========================================================
+      // 4. تحديد الباركود الفعلي
+      // =========================================================
 
-    const selectedBarcode = toText(
-      selectedScale.barcode || selectedUnit.barcode,
-    );
+      const selectedBarcode = toText(
+        selectedScale.barcode || selectedUnit.barcode,
+      );
 
-    // =========================================================
-    // 5. جلب الاسم الدقيق من pos_items
-    // =========================================================
+      // =========================================================
+      // 5. جلب الاسم الدقيق من pos_items
+      // =========================================================
 
-    let productName = toText(item.name);
+      let productName = toText(item.name);
 
-    if (selectedBarcode) {
-      const posItemResult = await pool
-        .request()
-        .input("barcode", sql.VarChar(100), selectedBarcode)
-        .query(`
+      if (selectedBarcode) {
+        const posItemResult = await pool
+          .request()
+          .input("barcode", sql.VarChar(100), selectedBarcode).query(`
           SELECT TOP (1)
             p.a_name AS name
 
@@ -1327,24 +1319,21 @@ static async getProductByBarcode(req, res) {
             END;
         `);
 
-      const posItemName = toText(
-        posItemResult.recordset?.[0]?.name,
-      );
+        const posItemName = toText(posItemResult.recordset?.[0]?.name);
 
-      if (posItemName) {
-        productName = posItemName;
+        if (posItemName) {
+          productName = posItemName;
+        }
       }
-    }
 
-    // =========================================================
-    // 6. جلب التكلفة الحالية للمنتج الأساسي
-    // =========================================================
+      // =========================================================
+      // 6. جلب التكلفة الحالية للمنتج الأساسي
+      // =========================================================
 
-    const currentCostResult = await pool
-      .request()
-      .input("itemean", sql.VarChar(100), toText(item.itemean) || null)
-      .input("barcode", sql.VarChar(100), selectedBarcode || null)
-      .query(`
+      const currentCostResult = await pool
+        .request()
+        .input("itemean", sql.VarChar(100), toText(item.itemean) || null)
+        .input("barcode", sql.VarChar(100), selectedBarcode || null).query(`
         SELECT TOP (1)
           currentCost.UnitCost,
           currentCost.EffectiveDate
@@ -1388,89 +1377,75 @@ static async getProductByBarcode(req, res) {
           cp.Id DESC;
       `);
 
-    const currentCost = currentCostResult.recordset?.[0] || null;
+      const currentCost = currentCostResult.recordset?.[0] || null;
 
-    const savedUnitCost = toNullableNumber(currentCost?.UnitCost);
+      const savedUnitCost = toNullableNumber(currentCost?.UnitCost);
 
-    // =========================================================
-    // 7. تجهيز الاستجابة
-    // =========================================================
+      // =========================================================
+      // 7. تجهيز الاستجابة
+      // =========================================================
 
-    return res.json({
-      success: true,
+      return res.json({
+        success: true,
 
-      product: {
-        ...item,
+        product: {
+          ...item,
 
-        name: productName,
+          name: productName,
 
-        id: item.itemean,
+          id: item.itemean,
 
-        scaleId: selectedScale.scale_id ?? null,
+          scaleId: selectedScale.scale_id ?? null,
 
-        barcode:
-          selectedScale.barcode ||
-          selectedUnit.barcode ||
-          "",
+          barcode: selectedScale.barcode || selectedUnit.barcode || "",
 
-        unit:
-          selectedUnit.unit ??
-          selectedScale.unit ??
-          "",
+          unit: selectedUnit.unit ?? selectedScale.unit ?? "",
 
-        unitName: selectedUnit.unitName ?? "",
+          unitName: selectedUnit.unitName ?? "",
 
-        // تكلفة المنتج الأساسي من ProductCurrentCosts عند توفرها.
-        // الخامات تظل على endpoint البحث الخاص بها وتستخدم سعر Retail.
-        costprice:
-          savedUnitCost !== null
-            ? savedUnitCost
-            : toNumber(selectedUnit.costprice),
+          // تكلفة المنتج الأساسي من ProductCurrentCosts عند توفرها.
+          // الخامات تظل على endpoint البحث الخاص بها وتستخدم سعر Retail.
+          costprice:
+            savedUnitCost !== null
+              ? savedUnitCost
+              : toNumber(selectedUnit.costprice),
 
-        retailprice: toNumber(selectedUnit.retailprice),
+          retailprice: toNumber(selectedUnit.retailprice),
 
-        costDate: currentCost?.EffectiveDate
-          ? formatDate(currentCost.EffectiveDate)
-          : null,
+          costDate: currentCost?.EffectiveDate
+            ? formatDate(currentCost.EffectiveDate)
+            : null,
 
-        units,
-        scales,
-        suppliers: [],
-      },
-    });
-
-  } catch (error) {
-    return sendError(
-      res,
-      error,
-      "حدث خطأ أثناء البحث عن المنتج",
-    );
+          units,
+          scales,
+          suppliers: [],
+        },
+      });
+    } catch (error) {
+      return sendError(res, error, "حدث خطأ أثناء البحث عن المنتج");
+    }
   }
-}
-
 
   /* ------------------------------------------------------------------------ */
   /* Search Manufacturing Materials                                           */
   /* ------------------------------------------------------------------------ */
 
+  static async searchManufacturingMaterials(req, res) {
+    try {
+      const pool = await getRetailPool();
+      const keyword = toText(req.params.keyword);
 
-static async searchManufacturingMaterials(req, res) {
-  try {
-    const pool = await getRetailPool();
-    const keyword = toText(req.params.keyword);
+      if (!keyword) {
+        return res.json({
+          success: true,
+          count: 0,
+          products: [],
+        });
+      }
 
-    if (!keyword) {
-      return res.json({
-        success: true,
-        count: 0,
-        products: [],
-      });
-    }
-
-    const result = await pool
-      .request()
-      .input("keyword", sql.NVarChar(250), keyword)
-      .query(`
+      const result = await pool
+        .request()
+        .input("keyword", sql.NVarChar(250), keyword).query(`
         SELECT
           i.itemean,
           i.a_name AS name,
@@ -1537,34 +1512,30 @@ static async searchManufacturingMaterials(req, res) {
           i.a_name
       `);
 
-    const items = result.recordset || [];
+      const items = result.recordset || [];
 
-    if (!items.length) {
-      return res.json({
-        success: true,
-        count: 0,
-        products: [],
-      });
-    }
+      if (!items.length) {
+        return res.json({
+          success: true,
+          count: 0,
+          products: [],
+        });
+      }
 
-    const itemeans = [
-      ...new Set(
-        items
-          .map((item) => toText(item.itemean))
-          .filter(Boolean),
-      ),
-    ];
+      const itemeans = [
+        ...new Set(items.map((item) => toText(item.itemean)).filter(Boolean)),
+      ];
 
-    const unitsRequest = pool.request();
+      const unitsRequest = pool.request();
 
-    const unitsIn = addInParameters(
-      unitsRequest,
-      itemeans,
-      "unitItemean",
-      sql.VarChar(50),
-    );
+      const unitsIn = addInParameters(
+        unitsRequest,
+        itemeans,
+        "unitItemean",
+        sql.VarChar(50),
+      );
 
-    const unitsResult = await unitsRequest.query(`
+      const unitsResult = await unitsRequest.query(`
       SELECT
         iu.itemean,
         iu.unit,
@@ -1589,16 +1560,16 @@ static async searchManufacturingMaterials(req, res) {
       ORDER BY iu.itemean, iu.unit
     `);
 
-    const scalesRequest = pool.request();
+      const scalesRequest = pool.request();
 
-    const scalesIn = addInParameters(
-      scalesRequest,
-      itemeans,
-      "scaleItemean",
-      sql.VarChar(50),
-    );
+      const scalesIn = addInParameters(
+        scalesRequest,
+        itemeans,
+        "scaleItemean",
+        sql.VarChar(50),
+      );
 
-    const scalesResult = await scalesRequest.query(`
+      const scalesResult = await scalesRequest.query(`
       SELECT
         itemean,
         unit,
@@ -1612,86 +1583,81 @@ static async searchManufacturingMaterials(req, res) {
       ORDER BY itemean, scale_id
     `);
 
-    const unitsMap = new Map();
-    const scalesMap = new Map();
+      const unitsMap = new Map();
+      const scalesMap = new Map();
 
-    for (const unit of unitsResult.recordset || []) {
-      const key = toText(unit.itemean);
+      for (const unit of unitsResult.recordset || []) {
+        const key = toText(unit.itemean);
 
-      if (!unitsMap.has(key)) {
-        unitsMap.set(key, []);
+        if (!unitsMap.has(key)) {
+          unitsMap.set(key, []);
+        }
+
+        unitsMap.get(key).push(unit);
       }
 
-      unitsMap.get(key).push(unit);
-    }
+      for (const scale of scalesResult.recordset || []) {
+        const key = toText(scale.itemean);
 
-    for (const scale of scalesResult.recordset || []) {
-      const key = toText(scale.itemean);
+        if (!scalesMap.has(key)) {
+          scalesMap.set(key, []);
+        }
 
-      if (!scalesMap.has(key)) {
-        scalesMap.set(key, []);
+        scalesMap.get(key).push(scale);
       }
 
-      scalesMap.get(key).push(scale);
+      const products = items.map((item) => {
+        const key = toText(item.itemean);
+
+        const units = unitsMap.get(key) || [];
+        const scales = scalesMap.get(key) || [];
+
+        // إظهار الباركود الذي تم البحث به أولاً إن كان مطابقًا.
+        const matchedUnit = units.find(
+          (unit) => toText(unit.barcode) === keyword,
+        );
+
+        const matchedScale = scales.find(
+          (scale) =>
+            toText(scale.barcode) === keyword ||
+            toText(scale.scale_id) === keyword,
+        );
+
+        const selectedUnit = matchedUnit || units[0] || null;
+
+        return {
+          ...item,
+
+          id: item.itemean,
+
+          units,
+          scales,
+
+          barcode:
+            matchedUnit?.barcode ||
+            matchedScale?.barcode ||
+            selectedUnit?.barcode ||
+            "",
+
+          unit: selectedUnit?.unit ?? "",
+          unitName: selectedUnit?.unitName ?? "",
+
+          costprice: toNumber(selectedUnit?.costprice),
+          retailprice: toNumber(selectedUnit?.retailprice),
+
+          suppliers: [],
+        };
+      });
+
+      return res.json({
+        success: true,
+        count: products.length,
+        products,
+      });
+    } catch (error) {
+      return sendError(res, error, "حدث خطأ أثناء البحث عن خامات التصنيع");
     }
-
-    const products = items.map((item) => {
-      const key = toText(item.itemean);
-
-      const units = unitsMap.get(key) || [];
-      const scales = scalesMap.get(key) || [];
-
-      // إظهار الباركود الذي تم البحث به أولاً إن كان مطابقًا.
-      const matchedUnit = units.find(
-        (unit) => toText(unit.barcode) === keyword,
-      );
-
-      const matchedScale = scales.find(
-        (scale) =>
-          toText(scale.barcode) === keyword ||
-          toText(scale.scale_id) === keyword,
-      );
-
-      const selectedUnit = matchedUnit || units[0] || null;
-
-      return {
-        ...item,
-
-        id: item.itemean,
-
-        units,
-        scales,
-
-        barcode:
-          matchedUnit?.barcode ||
-          matchedScale?.barcode ||
-          selectedUnit?.barcode ||
-          "",
-
-        unit: selectedUnit?.unit ?? "",
-        unitName: selectedUnit?.unitName ?? "",
-
-        costprice: toNumber(selectedUnit?.costprice),
-        retailprice: toNumber(selectedUnit?.retailprice),
-
-        suppliers: [],
-      };
-    });
-
-    return res.json({
-      success: true,
-      count: products.length,
-      products,
-    });
-  } catch (error) {
-    return sendError(
-      res,
-      error,
-      "حدث خطأ أثناء البحث عن خامات التصنيع",
-    );
   }
-}
-
 
   /* ------------------------------------------------------------------------ */
   /* Get Manufactured Products                                                */
@@ -3131,7 +3097,162 @@ static async searchManufacturingMaterials(req, res) {
   /* Delete Manufactured Product                                              */
   /* ------------------------------------------------------------------------ */
 
-  static async deleteManufacturedProduct(req, res) {
+
+static async deleteManufacturedProduct(req, res) {
+  let tx;
+
+  try {
+    const pool = await getManagementPool();
+    const id = Number(req.params.id);
+
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: "رقم المنتج غير صحيح",
+      });
+    }
+
+    tx = new sql.Transaction(pool);
+    await tx.begin();
+
+    try {
+      // التأكد من وجود المنتج
+      const productResult = await new sql.Request(tx)
+        .input("id", sql.BigInt, id)
+        .query(`
+          SELECT Id
+          FROM dbo.CostProducts
+          WHERE Id = @id
+            AND ProductCategory = 'MANUFACTURED';
+        `);
+
+      if (!productResult.recordset.length) {
+        await tx.rollback();
+        tx = null;
+
+        return res.status(404).json({
+          success: false,
+          message: "المنتج المصنع غير موجود",
+        });
+      }
+
+      // منع حذف المنتج لو مستخدم في وصفة منتج آخر
+      const usageResult = await new sql.Request(tx)
+        .input("id", sql.BigInt, id)
+        .query(`
+          SELECT COUNT(*) AS UsageCount
+          FROM dbo.ProductRecipeItems ri
+          INNER JOIN dbo.ProductRecipes r
+            ON r.Id = ri.RecipeId
+          WHERE ri.ComponentProductId = @id
+            AND r.ProductId <> @id;
+        `);
+
+      if (Number(usageResult.recordset[0].UsageCount) > 0) {
+        await tx.rollback();
+        tx = null;
+
+        return res.status(409).json({
+          success: false,
+          message:
+            "لا يمكن حذف المنتج لأنه مستخدم كمكوّن في وصفة منتج آخر",
+        });
+      }
+
+      // حذف تفاصيل حسابات التكلفة من خلال سجل التاريخ
+      await new sql.Request(tx)
+        .input("id", sql.BigInt, id)
+        .query(`
+          DELETE ci
+          FROM dbo.ProductCostCalculationItems ci
+          INNER JOIN dbo.ProductCostHistory h
+            ON h.Id = ci.ProductCostHistoryId
+          WHERE h.ProductId = @id;
+        `);
+
+      // حذف التكلفة الحالية
+      await new sql.Request(tx)
+        .input("id", sql.BigInt, id)
+        .query(`
+          DELETE FROM dbo.ProductCurrentCosts
+          WHERE ProductId = @id;
+        `);
+
+      // حذف تاريخ التكلفة
+      await new sql.Request(tx)
+        .input("id", sql.BigInt, id)
+        .query(`
+          DELETE FROM dbo.ProductCostHistory
+          WHERE ProductId = @id;
+        `);
+
+      // حذف مكونات وصفات المنتج نفسه
+      await new sql.Request(tx)
+        .input("id", sql.BigInt, id)
+        .query(`
+          DELETE ri
+          FROM dbo.ProductRecipeItems ri
+          INNER JOIN dbo.ProductRecipes r
+            ON r.Id = ri.RecipeId
+          WHERE r.ProductId = @id;
+        `);
+
+      // حذف وصفات المنتج
+      await new sql.Request(tx)
+        .input("id", sql.BigInt, id)
+        .query(`
+          DELETE FROM dbo.ProductRecipes
+          WHERE ProductId = @id;
+        `);
+
+      // حذف المنتج المصنع فقط
+      const deleteResult = await new sql.Request(tx)
+        .input("id", sql.BigInt, id)
+        .query(`
+          DELETE FROM dbo.CostProducts
+          WHERE Id = @id
+            AND ProductCategory = 'MANUFACTURED';
+
+          SELECT @@ROWCOUNT AS affectedRows;
+        `);
+
+      if (!deleteResult.recordset[0]?.affectedRows) {
+        throw new Error("تعذر حذف المنتج المصنع");
+      }
+
+      await tx.commit();
+      tx = null;
+
+      return res.json({
+        success: true,
+        message: "تم حذف المنتج المصنع وتكاليفه ووصفاته نهائيًا",
+        deletedId: id,
+      });
+
+    } catch (error) {
+      if (tx) {
+        try {
+          await tx.rollback();
+        } catch (rollbackError) {
+          console.error("Rollback error:", rollbackError);
+        }
+        tx = null;
+      }
+
+      throw error;
+    }
+  } catch (error) {
+    console.error("Delete manufactured product error:", error);
+
+    return sendError(
+      res,
+      error,
+      "حدث خطأ أثناء حذف المنتج المصنع"
+    );
+  }
+}
+
+  static async softDeleteManufacturedProduct(req, res) {
     try {
       const pool = await getManagementPool();
       const id = Number(req.params.id);
@@ -3171,15 +3292,9 @@ static async searchManufacturingMaterials(req, res) {
       return sendError(res, error, "حدث خطأ أثناء حذف المنتج المصنع");
     }
   }
-
   /* ------------------------------------------------------------------------ */
   /* Get Shared Data                                                          */
   /* ------------------------------------------------------------------------ */
-
-  /* ------------------------------------------------------------------------ */
-  /* Get Shared Data                                                          */
-  /* ------------------------------------------------------------------------ */
-
   static async getSharedData(req, res) {
     try {
       // كل الجداول الإدارية موجودة في retail حسب هيكل قاعدة البيانات عندك.
@@ -3364,10 +3479,7 @@ static async searchManufacturingMaterials(req, res) {
       /* -------------------------------------------------------------------- */
 
       const supplierNames = new Map(
-        supplierRows.recordset.map((row) => [
-          String(row.id),
-          toText(row.name),
-        ]),
+        supplierRows.recordset.map((row) => [String(row.id), toText(row.name)]),
       );
 
       const getSharedSupplierName = (supplierId) =>
@@ -3513,9 +3625,7 @@ static async searchManufacturingMaterials(req, res) {
 
           supplierName: getSharedSupplierName(row.SupplierId),
 
-          productId: itemean
-            ? `itemean:${itemean}`
-            : `barcode:${barcode}`,
+          productId: itemean ? `itemean:${itemean}` : `barcode:${barcode}`,
 
           costProductId: Number(row.ProductId),
 
@@ -3546,8 +3656,7 @@ static async searchManufacturingMaterials(req, res) {
           exchange.supplierPrices[row.supplierId] = {};
         }
 
-        exchange.supplierPrices[row.supplierId][row.type] =
-          row.exchangePrice;
+        exchange.supplierPrices[row.supplierId][row.type] = row.exchangePrice;
       }
 
       /* -------------------------------------------------------------------- */
