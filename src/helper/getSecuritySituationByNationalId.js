@@ -1,3 +1,4 @@
+
 import sql from "mssql";
 import { retailPoolPromise } from "../config/db.js";
 
@@ -34,10 +35,14 @@ export async function getSecuritySituationByNationalId(nationalId) {
             ORDER BY updated_at DESC, id DESC;
         `);
 
+    // الرقم القومي غير مسجل في إدارة الأمن
+    // لذلك حالته الافتراضية سليمة.
     if (result.recordset.length === 0) {
-        return null;
+        return "سليم";
     }
 
+    // الشخص موجود بالفعل، فلا نعتبره جديدًا
+    // حتى لو كانت حالته الأمنية فارغة.
     const status = String(
         result.recordset[0].security_situation ?? ""
     ).trim();

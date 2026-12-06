@@ -603,6 +603,7 @@ async function updateCoordinatorStatusInTransaction(
 /* GET /security/coordinators                                                 */
 /* -------------------------------------------------------------------------- */
 
+
 export async function getSecurityCoordinators(req, res) {
   try {
     const pool = await retailPoolPromise;
@@ -672,7 +673,10 @@ export async function getSecurityCoordinators(req, res) {
           NULLIF(LTRIM(RTRIM(sp.security_situation)), N''),
           NULLIF(LTRIM(RTRIM(c.security_situation)), N''),
           N'غير محدد'
-        ) = N'غير محدد'
+        ) IN (
+          N'غير محدد',
+          N'تحت المراجعة'
+        )
 
       UNION ALL
 
@@ -735,13 +739,17 @@ export async function getSecurityCoordinators(req, res) {
           NULLIF(LTRIM(RTRIM(sp.security_situation)), N''),
           NULLIF(LTRIM(RTRIM(tc.Security_Situation)), N''),
           N'غير محدد'
-        ) = N'غير محدد'
+        ) IN (
+          N'غير محدد',
+          N'تحت المراجعة'
+        )
 
       ORDER BY id DESC;
     `);
 
     const rows = result.recordset || [];
 
+    // Permanent coordinators have priority over temporary ones.
     rows.sort((a, b) => {
       if (a.source_type !== b.source_type) {
         return a.source_type === "permanent" ? -1 : 1;
@@ -750,6 +758,7 @@ export async function getSecurityCoordinators(req, res) {
       return Number(b.id) - Number(a.id);
     });
 
+    // Prevent duplicate national IDs.
     const seenNationalIds = new Set();
 
     const coordinators = rows
@@ -785,14 +794,18 @@ export async function getSecurityCoordinators(req, res) {
       success: true,
       coordinators,
       total: coordinators.length,
+
       imported: coordinators.filter(
         (item) => item.already_imported,
       ).length,
+
       not_imported: coordinators.filter(
         (item) => !item.already_imported,
       ).length,
+
       deleted_records: 0,
     });
+
   } catch (error) {
     return sendServerError(
       res,
@@ -802,286 +815,84 @@ export async function getSecurityCoordinators(req, res) {
   }
 }
 
+
 /* -------------------------------------------------------------------------- */
 /* POST /security/import-coordinators                                         */
 /* -------------------------------------------------------------------------- */
-
 export async function importSecurityCoordinators(req, res) {
   let transaction;
 
   try {
     const pool = await retailPoolPromise;
 
-    const hasNationalIds = Array.isArray(req.body?.national_ids);
-
-    const requestedIds = hasNationalIds
-      ? [
-          ...new Set(
-            req.body.national_ids
-              .map(clean)
-              .filter(validNationalId),
-          ),
-        ]
-      : null;
-
     const reviews = Array.isArray(req.body?.reviews)
       ? req.body.reviews
       : [];
 
-    const coordinatorResult = await pool.request().query(`
-      SELECT
-        id,
-        code,
-        name,
-        job,
-        company_name,
-        national_id_number,
-        mobile,
-        governorate,
-        notes,
-        security_situation,
-        advertising_company_id,
-        branch,
-        N'permanent' AS source_type,
-        1 AS source_priority
-      FROM dbo.coordinator
-      WHERE
-        national_id_number IS NOT NULL
-        AND LTRIM(RTRIM(national_id_number)) <> ''
-        AND LTRIM(RTRIM(name)) <> ''
-        AND LTRIM(RTRIM(job)) IN (
-          N'مندوب',
-          N'مندوبة',
-          N'منسق',
-          N'منسقة'
+    const hasNationalIds = Array.isArray(req.body?.national_ids);
+
+    const requestedIds = hasNationalIds
+      ? new Set(
+          req.body.national_ids
+            .map(clean)
+            .filter(validNationalId),
         )
+      : null;
 
-      UNION ALL
-
-      SELECT
-        id,
-        CAST(NULL AS NVARCHAR(100)) AS code,
-        name,
-        N'منسق' AS job,
-        CAST(mother_company AS NVARCHAR(255)) AS company_name,
-        national_id_number,
-        CAST(NULL AS NVARCHAR(100)) AS mobile,
-        CAST(NULL AS NVARCHAR(100)) AS governorate,
-        notes,
-        Security_Situation AS security_situation,
-        advertising_company_id,
-        branch,
-        N'temporary' AS source_type,
-        2 AS source_priority
-      FROM dbo.temporary_coordinator
-      WHERE
-        ISNULL(isdeleted, 0) = 0
-        AND national_id_number IS NOT NULL
-        AND LTRIM(RTRIM(national_id_number)) <> ''
-        AND LTRIM(RTRIM(name)) <> ''
-
-      ORDER BY source_priority, id DESC;
-    `);
-
-    let coordinators = (coordinatorResult.recordset || [])
-      .map((row) => ({
-        ...normalizeCoordinator({
-          ...row,
-          area: null,
-        }),
-        source_type: row.source_type,
-        source_label: getSourceLabel(row.source_type),
-        source_priority: Number(row.source_priority),
-      }))
-      .filter(
-        (item) =>
-          validNationalId(item.national_id_number) &&
-          item.name &&
-          VALID_JOBS.includes(item.job),
-      );
-
-    if (hasNationalIds) {
-      const selectedIds = new Set(requestedIds);
-
-      coordinators = coordinators.filter((item) =>
-        selectedIds.has(clean(item.national_id_number)),
-      );
+    // لا توجد مراجعات لإجرائها
+    if (reviews.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: "لا توجد مراجعات لتحديثها.",
+      });
     }
 
-    coordinators.sort((a, b) => {
-      if (a.source_priority !== b.source_priority) {
-        return a.source_priority - b.source_priority;
-      }
-
-      return Number(b.id) - Number(a.id);
-    });
-
-    const uniqueCoordinators = [];
+    // منع تكرار الرقم القومي في نفس الطلب
+    const uniqueReviews = [];
     const seenNationalIds = new Set();
 
-    for (const coordinator of coordinators) {
-      const nationalId = clean(coordinator.national_id_number);
+    for (const review of reviews) {
+      const nationalId = clean(review?.national_id_number);
 
-      if (seenNationalIds.has(nationalId)) continue;
+      if (!validNationalId(nationalId)) {
+        uniqueReviews.push(review);
+        continue;
+      }
+
+      if (seenNationalIds.has(nationalId)) {
+        continue;
+      }
 
       seenNationalIds.add(nationalId);
-      uniqueCoordinators.push(coordinator);
+
+      // التأكد أن الرقم القومي ضمن الأرقام المحددة في الطلب
+      if (requestedIds && !requestedIds.has(nationalId)) {
+        continue;
+      }
+
+      uniqueReviews.push(review);
     }
 
     transaction = new sql.Transaction(pool);
 
     await transaction.begin(sql.ISOLATION_LEVEL.SERIALIZABLE);
 
-    let importedCount = 0;
-    let skippedCount = 0;
     let updatedReviewsCount = 0;
+    let skippedCount = 0;
 
-    const skipped = [];
     const reviewResults = [];
-    const importResults = [];
 
-    for (const coordinator of uniqueCoordinators) {
-      const nationalId = clean(coordinator.national_id_number);
-
-      const existing = await new sql.Request(transaction)
-        .input("nationalId", sql.NVarChar(50), nationalId)
-        .query(`
-          SELECT TOP 1
-            id,
-            is_deleted
-          FROM dbo.security_persons WITH (UPDLOCK, HOLDLOCK)
-          WHERE LTRIM(RTRIM(national_id_number)) = @nationalId;
-        `);
-
-      if (existing.recordset.length) {
-        skippedCount++;
-
-        skipped.push({
-          national_id_number: nationalId,
-          name: coordinator.name,
-          job: coordinator.job,
-          source_type: coordinator.source_type,
-          source_label: coordinator.source_label,
-          reason: existing.recordset[0].is_deleted
-            ? "يوجد سجل محذوف بهذا الرقم القومي."
-            : "مسجل بالفعل.",
-        });
-
-        continue;
-      }
-
-      const sourceStatus = VALID_STATUSES.includes(
-        coordinator.security_situation,
-      )
-        ? coordinator.security_situation
-        : "غير محدد";
-
-      const insertResult = await new sql.Request(transaction)
-        .input("name", sql.NVarChar(255), coordinator.name)
-        .input("nationalId", sql.NVarChar(50), nationalId)
-        .input("job", sql.NVarChar(100), coordinator.job)
-        .input(
-          "companyId",
-          sql.NVarChar(100),
-          coordinator.company_name,
-        )
-        .input(
-          "advertisingCompanyId",
-          sql.Int,
-          Number.isSafeInteger(coordinator.advertising_company_id)
-            ? coordinator.advertising_company_id
-            : null,
-        )
-        .input(
-          "branch",
-          sql.NVarChar(255),
-          coordinator.branch,
-        )
-        .input(
-          "area",
-          sql.NVarChar(150),
-          coordinator.area,
-        )
-        .input(
-          "governorate",
-          sql.NVarChar(100),
-          coordinator.governorate,
-        )
-        .input(
-          "securityStatus",
-          sql.NVarChar(50),
-          sourceStatus,
-        )
-        .input(
-          "notes",
-          sql.NVarChar(sql.MAX),
-          coordinator.notes,
-        )
-        .query(`
-          INSERT INTO dbo.security_persons (
-            name,
-            national_id_number,
-            job,
-            company_id,
-            advertising_company_id,
-            branch,
-            area,
-            governorate,
-            file_type,
-            security_situation,
-            notes,
-            is_deleted
-          )
-          OUTPUT INSERTED.id
-          VALUES (
-            @name,
-            @nationalId,
-            @job,
-            @companyId,
-            @advertisingCompanyId,
-            @branch,
-            @area,
-            @governorate,
-            N'مناديب/ منسقين',
-            @securityStatus,
-            @notes,
-            0
-          );
-        `);
-
-      const personId = insertResult.recordset[0].id;
-
-      const synchronization =
-        await updateCoordinatorStatusInTransaction(
-          transaction,
-          nationalId,
-          sourceStatus,
-        );
-
-      importedCount++;
-
-      importResults.push({
-        id: personId,
-        national_id_number: nationalId,
-        name: coordinator.name,
-        job: coordinator.job,
-        source_type: coordinator.source_type,
-        source_label: coordinator.source_label,
-        security_status: sourceStatus,
-        synchronization,
-      });
-    }
-
-    /* -------------------------- Review Existing -------------------------- */
-
-    for (const review of reviews) {
+    for (const review of uniqueReviews) {
       const nationalId = clean(review?.national_id_number);
       const status = clean(review?.security_status);
+
       const reviewNote = clean(
         review?.notes ?? review?.review_notes,
       );
 
       if (!validNationalId(nationalId)) {
+        skippedCount++;
+
         reviewResults.push({
           national_id_number: nationalId,
           success: false,
@@ -1092,6 +903,8 @@ export async function importSecurityCoordinators(req, res) {
       }
 
       if (!VALID_STATUSES.includes(status)) {
+        skippedCount++;
+
         reviewResults.push({
           national_id_number: nationalId,
           success: false,
@@ -1101,20 +914,28 @@ export async function importSecurityCoordinators(req, res) {
         continue;
       }
 
+      // البحث عن سجل أمني موجود ونشط فقط
       const personResult = await new sql.Request(transaction)
         .input("nationalId", sql.NVarChar(50), nationalId)
         .query(`
           SELECT TOP 1
             id,
+            name,
             security_situation,
             notes
           FROM dbo.security_persons WITH (UPDLOCK, HOLDLOCK)
           WHERE
             LTRIM(RTRIM(national_id_number)) = @nationalId
-            AND ISNULL(is_deleted, 0) = 0;
+            AND ISNULL(is_deleted, 0) = 0
+          ORDER BY
+            updated_at DESC,
+            id DESC;
         `);
 
+      // لا يتم إنشاء سجل جديد إذا لم يكن موجودًا
       if (!personResult.recordset.length) {
+        skippedCount++;
+
         reviewResults.push({
           national_id_number: nationalId,
           success: false,
@@ -1129,11 +950,13 @@ export async function importSecurityCoordinators(req, res) {
       const oldStatus =
         clean(person.security_situation) || "غير محدد";
 
+      // الاحتفاظ بالملاحظات السابقة وإضافة الملاحظة الجديدة
       const updatedNotes = appendNote(
         person.notes,
         reviewNote,
       );
 
+      // تحديث السجل الأمني الموجود فقط
       await new sql.Request(transaction)
         .input("personId", sql.Int, person.id)
         .input("status", sql.NVarChar(50), status)
@@ -1144,9 +967,12 @@ export async function importSecurityCoordinators(req, res) {
             security_situation = @status,
             notes = @notes,
             updated_at = SYSDATETIME()
-          WHERE id = @personId;
+          WHERE
+            id = @personId
+            AND ISNULL(is_deleted, 0) = 0;
         `);
 
+      // حفظ تاريخ تغيير الحالة
       await saveStatusHistory(
         transaction,
         person.id,
@@ -1156,6 +982,7 @@ export async function importSecurityCoordinators(req, res) {
         req.user?.id,
       );
 
+      // مزامنة الحالة مع سجل المنسق الموجود
       const synchronization =
         await updateCoordinatorStatusInTransaction(
           transaction,
@@ -1168,6 +995,7 @@ export async function importSecurityCoordinators(req, res) {
 
       reviewResults.push({
         national_id_number: nationalId,
+        name: person.name,
         success: true,
         old_status: oldStatus,
         security_status: status,
@@ -1180,36 +1008,26 @@ export async function importSecurityCoordinators(req, res) {
 
     return res.status(200).json({
       success: true,
-      message: "تم تنفيذ الاستيراد والمراجعات بنجاح.",
+      message: "تم تحديث الحالات الأمنية بنجاح.",
 
-      imported_count: importedCount,
-      skipped_count: skippedCount,
       updated_reviews_count: updatedReviewsCount,
+      skipped_count: skippedCount,
 
-      total_source_records: uniqueCoordinators.length,
+      total_requested: uniqueReviews.length,
 
-      imported: importResults,
-      skipped,
       reviews: reviewResults,
     });
   } catch (error) {
     await rollbackSafely(transaction);
 
-    if (error.number === 2601 || error.number === 2627) {
-      return res.status(409).json({
-        success: false,
-        message:
-          "حدث تعارض أثناء الاستيراد. قد يكون أحد الأرقام القومية مسجلًا بالفعل.",
-      });
-    }
-
     return sendServerError(
       res,
       error,
-      "استيراد ومراجعة المنسقين",
+      "تحديث الحالات الأمنية للمنسقين",
     );
   }
 }
+
 
 /* -------------------------------------------------------------------------- */
 /* PUT /security/coordinators/:nationalId                                     */
@@ -1376,10 +1194,38 @@ export async function getSecurityRecords(req, res) {
       });
     }
 
-    const search = clean(req.query.search);
-    const job = clean(req.query.job);
-    const status = clean(req.query.status);
-    const fileType = clean(req.query.file_type);
+    // Accept the common query-key variants used by the UI.
+    const getFilterValue = (...values) => {
+      for (const value of values) {
+        const normalized = clean(value);
+        if (
+          normalized &&
+          !["all", "كل", "الكل", "جميع", "جميع السجلات"].includes(
+            normalized.toLowerCase(),
+          )
+        ) {
+          return normalized;
+        }
+      }
+      return null;
+    };
+
+    const search = getFilterValue(req.query.search, req.query.q);
+    const job = getFilterValue(
+      req.query.job,
+      req.query.job_type,
+      req.query.person_job,
+    );
+    const status = getFilterValue(
+      req.query.status,
+      req.query.security_status,
+      req.query.security_situation,
+    );
+    const fileType = getFilterValue(
+      req.query.file_type,
+      req.query.fileType,
+      req.query.filetype,
+    );
 
     const pool = await retailPoolPromise;
     const request = pool.request();
@@ -1421,10 +1267,27 @@ export async function getSecurityRecords(req, res) {
           p.branch AS person_branch,
           p.branch_name,
 
-          COALESCE(
-            NULLIF(LTRIM(RTRIM(p.security_situation)), N''),
-            N'غير محدد'
-          ) AS security_situation,
+          CASE
+            WHEN REPLACE(REPLACE(REPLACE(REPLACE(
+              ISNULL(p.notes, N''),
+              N' ', N''), NCHAR(9), N''), NCHAR(10), N''), NCHAR(13), N'')
+              LIKE N'%ممنوع%'
+              THEN N'بلوك'
+            WHEN REPLACE(REPLACE(REPLACE(REPLACE(
+              ISNULL(p.notes, N''),
+              N' ', N''), NCHAR(9), N''), NCHAR(10), N''), NCHAR(13), N'')
+              LIKE N'%تمأخذجزاءبسبب%'
+              THEN N'تحت المراجعة'
+            WHEN REPLACE(REPLACE(REPLACE(REPLACE(
+              ISNULL(p.notes, N''),
+              N' ', N''), NCHAR(9), N''), NCHAR(10), N''), NCHAR(13), N'')
+              LIKE N'%لامانع%'
+              THEN N'سليم'
+            ELSE COALESCE(
+              NULLIF(LTRIM(RTRIM(p.security_situation)), N''),
+              N'غير محدد'
+            )
+          END AS security_situation,
 
           ISNULL(inc.incident_count, 0) AS total_incidents,
           ISNULL(per.permit_count, 0) AS total_permits,
@@ -1636,40 +1499,37 @@ export async function getSecurityRecords(req, res) {
         WHERE
           (
             @job IS NULL
-            OR LTRIM(RTRIM(ISNULL(r.job, N''))) =
-               LTRIM(RTRIM(@job))
+            OR REPLACE(REPLACE(LTRIM(RTRIM(ISNULL(r.job, N''))), N' ', N''), N'ـ', N'')
+               = REPLACE(REPLACE(LTRIM(RTRIM(@job)), N' ', N''), N'ـ', N'')
           )
 
           AND (
             @status IS NULL
-            OR LTRIM(RTRIM(ISNULL(r.security_situation, N'غير محدد'))) =
-               LTRIM(RTRIM(@status))
+            OR REPLACE(REPLACE(LTRIM(RTRIM(ISNULL(r.security_situation, N'غير محدد'))), N' ', N''), N'ـ', N'')
+               = REPLACE(REPLACE(LTRIM(RTRIM(@status)), N' ', N''), N'ـ', N'')
           )
 
           AND (
             @fileType IS NULL
-
             OR (
-              REPLACE(LTRIM(RTRIM(@fileType)), N' ', N'') = N'25'
+              REPLACE(REPLACE(LTRIM(RTRIM(@fileType)), N' ', N''), N'ـ', N'') = N'25'
               AND (
                 LTRIM(RTRIM(ISNULL(r.job, N''))) = N'عميل'
                 OR r.total_incidents > 0
               )
             )
-
             OR (
-              REPLACE(LTRIM(RTRIM(@fileType)), N' ', N'')
-                = N'مناديب/منسقين'
-              AND r.total_permits > 0
+              REPLACE(REPLACE(LTRIM(RTRIM(@fileType)), N' ', N''), N'ـ', N'')
+                IN (N'مناديب/منسقين', N'مناديب/منسق')
+              AND (
+                r.total_permits > 0
+                OR REPLACE(REPLACE(LTRIM(RTRIM(ISNULL(r.file_type, N''))), N' ', N''), N'ـ', N'')
+                   IN (N'مناديب/منسقين', N'مناديب/منسق')
+              )
             )
-
             OR (
-              REPLACE(LTRIM(RTRIM(@fileType)), N' ', N'')
-                = REPLACE(
-                    LTRIM(RTRIM(ISNULL(r.file_type, N''))),
-                    N' ',
-                    N''
-                  )
+              REPLACE(REPLACE(LTRIM(RTRIM(@fileType)), N' ', N''), N'ـ', N'')
+                = REPLACE(REPLACE(LTRIM(RTRIM(ISNULL(r.file_type, N''))), N' ', N''), N'ـ', N'')
             )
           )
 
@@ -1805,67 +1665,51 @@ export async function getSecurityByNationalId(req, res) {
     );
 
     const result = await request.query(`
+      DECLARE @PersonId INT;
+
+      SELECT TOP (1)
+        @PersonId = p.id
+      FROM dbo.security_persons p
+      WHERE
+        LTRIM(RTRIM(p.national_id_number)) = @nationalId
+        AND ISNULL(p.is_deleted, 0) = 0
+      ORDER BY
+        CASE WHEN LTRIM(RTRIM(ISNULL(p.job, N''))) = N'عميل'
+          THEN 0 ELSE 1 END,
+        CASE WHEN NULLIF(LTRIM(RTRIM(ISNULL(p.job, N''))), N'') IS NOT NULL
+          THEN 0 ELSE 1 END,
+        p.id ASC;
+
       SELECT
         p.*,
-
         CASE
           WHEN LTRIM(RTRIM(ISNULL(p.job, N''))) = N'عميل'
             THEN N'25'
           ELSE p.file_type
         END AS customer_file_type,
-
         CASE
-          WHEN ISNULL(p.notes, N'') LIKE N'%ممنوع%'
+          WHEN REPLACE(REPLACE(REPLACE(REPLACE(
+            ISNULL(p.notes, N''),
+            N' ', N''), NCHAR(9), N''), NCHAR(10), N''), NCHAR(13), N'')
+            LIKE N'%ممنوع%'
             THEN N'بلوك'
-
-          WHEN REPLACE(
-            REPLACE(
-              REPLACE(
-                REPLACE(
-                  ISNULL(p.notes, N''),
-                  N' ',
-                  N''
-                ),
-                NCHAR(9),
-                N''
-              ),
-              NCHAR(10),
-              N''
-            ),
-            NCHAR(13),
-            N''
-          ) LIKE N'%تمأخذجزاءبسبب%'
+          WHEN REPLACE(REPLACE(REPLACE(REPLACE(
+            ISNULL(p.notes, N''),
+            N' ', N''), NCHAR(9), N''), NCHAR(10), N''), NCHAR(13), N'')
+            LIKE N'%تمأخذجزاءبسبب%'
             THEN N'تحت المراجعة'
-
-          WHEN REPLACE(
-            REPLACE(
-              REPLACE(
-                REPLACE(
-                  ISNULL(p.notes, N''),
-                  N' ',
-                  N''
-                ),
-                NCHAR(9),
-                N''
-              ),
-              NCHAR(10),
-              N''
-            ),
-            NCHAR(13),
-            N''
-          ) LIKE N'%لامانع%'
+          WHEN REPLACE(REPLACE(REPLACE(REPLACE(
+            ISNULL(p.notes, N''),
+            N' ', N''), NCHAR(9), N''), NCHAR(10), N''), NCHAR(13), N'')
+            LIKE N'%لامانع%'
             THEN N'سليم'
-
-          ELSE ISNULL(
-            NULLIF(p.security_situation, N''),
+          ELSE COALESCE(
+            NULLIF(LTRIM(RTRIM(p.security_situation)), N''),
             N'غير محدد'
           )
         END AS security_status
-
       FROM dbo.security_persons p
-      WHERE
-        p.national_id_number = @nationalId
-        AND ISNULL(p.is_deleted, 0) = 0;
+      WHERE p.id = @PersonId;
 
       SELECT
         i.id,
@@ -1882,7 +1726,7 @@ export async function getSecurityByNationalId(req, res) {
       INNER JOIN dbo.security_persons p
         ON p.id = i.security_person_id
       WHERE
-        p.national_id_number = @nationalId
+        i.security_person_id = @PersonId
         AND ISNULL(p.is_deleted, 0) = 0
       ORDER BY i.id DESC;
 
@@ -1901,7 +1745,7 @@ export async function getSecurityByNationalId(req, res) {
       INNER JOIN dbo.security_persons p
         ON p.id = pm.security_person_id
       WHERE
-        p.national_id_number = @nationalId
+        pm.security_person_id = @PersonId
         AND ISNULL(p.is_deleted, 0) = 0
       ORDER BY pm.id DESC;
     `);
@@ -2623,6 +2467,7 @@ export async function deleteSecurityRecord(req, res) {
 /* GET /security/check-national-id/:nationalId                                */
 /* -------------------------------------------------------------------------- */
 
+
 export const checkSecurityNationalId = async (req, res) => {
   try {
     const nationalId = clean(req.params.nationalId);
@@ -2641,30 +2486,43 @@ export const checkSecurityNationalId = async (req, res) => {
       .input("nationalId", sql.NVarChar(50), nationalId)
       .query(`
         SELECT TOP 1
+          id,
           national_id_number,
           security_situation,
           notes
         FROM dbo.security_persons
         WHERE
           LTRIM(RTRIM(national_id_number)) = @nationalId
-          AND ISNULL(is_deleted, 0) = 0;
+          AND ISNULL(is_deleted, 0) = 0
+        ORDER BY id DESC;
       `);
 
     const record = result.recordset[0] || null;
 
-    const securityStatus = record
-      ? getSecurityStatusFromNotes(
-          record.notes,
-          record.security_situation,
-        )
-      : null;
+    // الرقم جديد تمامًا: حالته سليم.
+    if (!record) {
+      return res.json({
+        success: true,
+        exists: false,
+        blocked: false,
+        security_status: "سليم",
+        notes: "",
+      });
+    }
+
+    // الشخص موجود: نحافظ على حالته الفعلية.
+    const securityStatus =
+      getSecurityStatusFromNotes(
+        record.notes,
+        record.security_situation,
+      ) || "غير محدد";
 
     return res.json({
       success: true,
-      exists: Boolean(record),
+      exists: true,
       blocked: securityStatus === "بلوك",
       security_status: securityStatus,
-      notes: record?.notes || "",
+      notes: record.notes || "",
     });
   } catch (error) {
     console.error(
@@ -2678,6 +2536,7 @@ export const checkSecurityNationalId = async (req, res) => {
     });
   }
 };
+
 
 /* -------------------------------------------------------------------------- */
 /* GET /security/dashboard/stats                                              */
