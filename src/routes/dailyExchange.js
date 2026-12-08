@@ -2,7 +2,7 @@ import express from "express";
 
 import DailyExchangeController from "../controllers/dailyExchange.js";
 import authMiddleware from "../middlewares/auth.js";
-
+import DailyExchangeExportController from "../controllers/dailyExchangeExport.js";
 const router = express.Router();
 
 // البحث عن منتج في قاعدة retail
@@ -40,5 +40,10 @@ router.delete(
     "/products/:id",
     authMiddleware,
     DailyExchangeController.deleteProduct
+);
+router.get(
+  "/export",
+  authMiddleware,
+  DailyExchangeExportController.exportExcel,
 );
 export default router;

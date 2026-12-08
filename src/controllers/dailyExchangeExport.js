@@ -1,0 +1,570 @@
+
+import { retailPoolPromise, sql } from "../config/db.js";
+import XlsxPopulate from "xlsx-populate";
+
+const SELLING_CATEGORIES = [
+  { name: "الإسكندرية", field: "AlexandriaMargin" },
+  { name: "القاهرة", field: "CairoMargin" },
+  { name: "المنصورة", field: "MansouraMargin" },
+  { name: "الساحل الشمالي", field: "NorthCoastMargin" },
+  { name: "الغردقة", field: "HurghadaMargin" },
+  { name: "الجيزة", field: "GizaMargin" },
+  { name: "أسيوط", field: "AssiutMargin" },
+];
+
+const roundTo3 = (value) =>
+  Math.round((Number(value) + Number.EPSILON) * 1000) / 1000;
+
+class DailyExchangeExportController {
+  static async exportExcel(req, res) {
+    try {
+      const exchangeDate = String(req.query.date || "").trim();
+
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(exchangeDate)) {
+        return res.status(400).json({
+          success: false,
+          message: "يرجى تحديد تاريخ بورصة صحيح",
+        });
+      }
+
+      const pool = await retailPoolPromise;
+
+      const result = await pool
+        .request()
+        .input("exchangeDate", sql.Date, exchangeDate)
+        .query(`
+          ;WITH SelectedExchange AS (
+            SELECT TOP (1)
+              Id,
+              ExchangeDate,
+              WhitePrice,
+              BaladiPrice
+            FROM dbo.DailyExchanges
+            WHERE CAST(ExchangeDate AS DATE) = @exchangeDate
+            ORDER BY Id DESC
+          ),
+          ProductRows AS (
+            SELECT
+              dep.ProductId,
+              dep.ExchangeType,
+              cp.ProductCode,
+              cp.Itemean,
+              cp.Barcode,
+              cp.ProductName,
+              cp.BaseUnit,
+              se.Id AS ExchangeId,
+              se.ExchangeDate,
+              se.WhitePrice,
+              se.BaladiPrice,
+              CASE
+                WHEN dep.ExchangeType = 'BALADI'
+                  THEN se.BaladiPrice
+                ELSE se.WhitePrice
+              END AS MarketPrice
+            FROM SelectedExchange se
+            INNER JOIN dbo.DailyExchangeProducts dep
+              ON dep.ExchangeId = se.Id
+            INNER JOIN dbo.CostProducts cp
+              ON cp.Id = dep.ProductId
+          ),
+          CandidateRows AS (
+            SELECT
+              pr.ProductId,
+              pr.MarketPrice,
+              cps.SupplierId,
+              sfp.Id AS FactorProductId,
+              sfp.BaseFactor AS Factor,
+              ISNULL(sfp.BaseAdditionalAmount, 0) AS AdditionalAmount,
+              ISNULL(
+                sfp.CalculationMethod,
+                'AMOUNT_THEN_FACTOR'
+              ) AS CalculationMethod,
+              CAST(NULL AS INT) AS BranchId,
+              'BASE' AS FactorSource
+            FROM ProductRows pr
+            INNER JOIN dbo.CostProductSuppliers cps
+              ON cps.ProductId = pr.ProductId
+             AND cps.IsActive = 1
+            INNER JOIN dbo.SupplierFactors sf
+              ON sf.SupplierId = cps.SupplierId
+             AND sf.StartDate <= @exchangeDate
+             AND (
+               sf.EndDate IS NULL
+               OR sf.EndDate >= @exchangeDate
+             )
+            INNER JOIN dbo.SupplierFactorProducts sfp
+              ON sfp.SupplierFactorId = sf.Id
+             AND sfp.ProductId = pr.ProductId
+            WHERE pr.MarketPrice IS NOT NULL
+
+            UNION ALL
+
+            SELECT
+              pr.ProductId,
+              pr.MarketPrice,
+              cps.SupplierId,
+              sfp.Id AS FactorProductId,
+              sfo.Factor,
+              ISNULL(sfo.AdditionalAmount, 0) AS AdditionalAmount,
+              ISNULL(
+                sfp.CalculationMethod,
+                'AMOUNT_THEN_FACTOR'
+              ) AS CalculationMethod,
+              sfo.BranchId,
+              'BRANCH' AS FactorSource
+            FROM ProductRows pr
+            INNER JOIN dbo.CostProductSuppliers cps
+              ON cps.ProductId = pr.ProductId
+             AND cps.IsActive = 1
+            INNER JOIN dbo.SupplierFactors sf
+              ON sf.SupplierId = cps.SupplierId
+             AND sf.StartDate <= @exchangeDate
+             AND (
+               sf.EndDate IS NULL
+               OR sf.EndDate >= @exchangeDate
+             )
+            INNER JOIN dbo.SupplierFactorProducts sfp
+              ON sfp.SupplierFactorId = sf.Id
+             AND sfp.ProductId = pr.ProductId
+            INNER JOIN dbo.SupplierFactorBranchOverrides sfo
+              ON sfo.SupplierFactorProductId = sfp.Id
+            WHERE pr.MarketPrice IS NOT NULL
+          ),
+          CalculatedCandidates AS (
+            SELECT
+              cr.*,
+              CAST(
+                ROUND(
+                  CASE
+                    WHEN cr.CalculationMethod = 'FACTOR_THEN_AMOUNT'
+                      THEN (
+                        cr.MarketPrice * cr.Factor
+                      ) + cr.AdditionalAmount
+                    ELSE (
+                      cr.MarketPrice + cr.AdditionalAmount
+                    ) * cr.Factor
+                  END,
+                  3
+                ) AS DECIMAL(18, 3)
+              ) AS CalculatedCost
+            FROM CandidateRows cr
+            WHERE cr.Factor IS NOT NULL
+          ),
+          SupplierCandidateRanking AS (
+            SELECT
+              cc.*,
+              ROW_NUMBER() OVER (
+                PARTITION BY cc.ProductId, cc.SupplierId
+                ORDER BY
+                  cc.CalculatedCost DESC,
+                  cc.Factor DESC,
+                  CASE
+                    WHEN cc.BranchId IS NULL THEN 0
+                    ELSE 1
+                  END,
+                  cc.BranchId ASC,
+                  cc.FactorProductId ASC
+              ) AS SupplierRowNumber
+            FROM CalculatedCandidates cc
+          ),
+          BestCostPerSupplier AS (
+            SELECT *
+            FROM SupplierCandidateRanking
+            WHERE SupplierRowNumber = 1
+          ),
+          ProductCostRanking AS (
+            SELECT
+              bcs.*,
+              ROW_NUMBER() OVER (
+                PARTITION BY bcs.ProductId
+                ORDER BY
+                  bcs.CalculatedCost DESC,
+                  bcs.SupplierId ASC
+              ) AS ProductRowNumber
+            FROM BestCostPerSupplier bcs
+          ),
+          BestProductCosts AS (
+            SELECT *
+            FROM ProductCostRanking
+            WHERE ProductRowNumber = 1
+          ),
+          MarginRanking AS (
+            SELECT
+              ppm.ProductId,
+              ppm.SellingCategory,
+              ppm.ProfitMargin,
+              ROW_NUMBER() OVER (
+                PARTITION BY
+                  ppm.ProductId,
+                  ppm.SellingCategory
+                ORDER BY
+                  ppm.StartDate DESC,
+                  ppm.CreatedAt DESC,
+                  ppm.Id DESC
+              ) AS MarginRowNumber
+            FROM dbo.ProductProfitMargins ppm
+            WHERE ppm.StartDate <= @exchangeDate
+              AND (
+                ppm.EndDate IS NULL
+                OR ppm.EndDate >= @exchangeDate
+              )
+          ),
+          ProductMargins AS (
+            SELECT
+              ProductId,
+              MAX(
+                CASE
+                  WHEN SellingCategory = N'الإسكندرية'
+                    THEN ProfitMargin
+                END
+              ) AS AlexandriaMargin,
+              MAX(
+                CASE
+                  WHEN SellingCategory = N'القاهرة'
+                    THEN ProfitMargin
+                END
+              ) AS CairoMargin,
+              MAX(
+                CASE
+                  WHEN SellingCategory = N'المنصورة'
+                    THEN ProfitMargin
+                END
+              ) AS MansouraMargin,
+              MAX(
+                CASE
+                  WHEN SellingCategory = N'الساحل الشمالي'
+                    THEN ProfitMargin
+                END
+              ) AS NorthCoastMargin,
+              MAX(
+                CASE
+                  WHEN SellingCategory = N'الغردقة'
+                    THEN ProfitMargin
+                END
+              ) AS HurghadaMargin,
+              MAX(
+                CASE
+                  WHEN SellingCategory = N'الجيزة'
+                    THEN ProfitMargin
+                END
+              ) AS GizaMargin,
+              MAX(
+                CASE
+                  WHEN SellingCategory = N'أسيوط'
+                    THEN ProfitMargin
+                END
+              ) AS AssiutMargin
+            FROM MarginRanking
+            WHERE MarginRowNumber = 1
+            GROUP BY ProductId
+          )
+          SELECT
+            pr.ProductId,
+            pr.ProductCode,
+            pr.Barcode,
+            pr.Itemean,
+            pr.ProductName,
+            pr.ExchangeDate,
+            pr.WhitePrice,
+            pr.BaladiPrice,
+
+            bpc.SupplierId AS SupplierCode,
+            ss.a_name AS SupplierName,
+            bpc.Factor,
+            bpc.CalculatedCost,
+
+            pm.AlexandriaMargin,
+            pm.CairoMargin,
+            pm.MansouraMargin,
+            pm.NorthCoastMargin,
+            pm.HurghadaMargin,
+            pm.GizaMargin,
+            pm.AssiutMargin
+          FROM ProductRows pr
+          LEFT JOIN BestProductCosts bpc
+            ON bpc.ProductId = pr.ProductId
+          LEFT JOIN dbo.sys_supplier ss
+            ON ss.supplierno = bpc.SupplierId
+          LEFT JOIN ProductMargins pm
+            ON pm.ProductId = pr.ProductId
+          ORDER BY
+            pr.ProductName,
+            pr.ProductId;
+        `);
+
+      if (!result.recordset.length) {
+        return res.status(404).json({
+          success: false,
+          message: "لا توجد منتجات مسجلة في البورصة بهذا التاريخ",
+        });
+      }
+
+      const firstRow = result.recordset[0];
+
+      const rows = result.recordset.map((item) => {
+        const cost =
+          item.CalculatedCost === null ||
+          item.CalculatedCost === undefined
+            ? null
+            : Number(item.CalculatedCost);
+
+        const row = [
+          item.SupplierCode ?? "",
+          item.SupplierName ?? "",
+          item.Barcode ?? "",
+          item.Itemean ?? "",
+          item.ProductName ?? "",
+          item.Factor === null || item.Factor === undefined
+            ? null
+            : Number(item.Factor),
+          cost,
+        ];
+
+        for (const category of SELLING_CATEGORIES) {
+          const rawMargin = item[category.field];
+
+          const margin =
+            rawMargin === null || rawMargin === undefined
+              ? null
+              : Number(rawMargin);
+
+          const sellingPrice =
+            cost === null || margin === null
+              ? null
+              : roundTo3(cost * (1 + margin / 100));
+
+          row.push(margin, sellingPrice);
+        }
+
+        return row;
+      });
+
+      const workbook = await XlsxPopulate.fromBlankAsync();
+      const sheet = workbook.sheet(0).name("تنفيذ البيع");
+
+      const totalColumns = 7 + SELLING_CATEGORIES.length * 2;
+      const firstDataRow = 5;
+      const lastDataRow = firstDataRow + rows.length - 1;
+
+      // بيانات التقرير أعلى الجدول
+      sheet.cell("A1").value("تاريخ التنفيذ");
+      sheet.cell("B1").value(exchangeDate);
+
+      sheet.cell("D1").value("البورصة بلدي");
+      sheet.cell("E1").value(
+        firstRow.BaladiPrice === null ||
+        firstRow.BaladiPrice === undefined
+          ? ""
+          : Number(firstRow.BaladiPrice),
+      );
+
+      sheet.cell("G1").value("البورصة أبيض");
+      sheet.cell("H1").value(
+        firstRow.WhitePrice === null ||
+        firstRow.WhitePrice === undefined
+          ? ""
+          : Number(firstRow.WhitePrice),
+      );
+
+      sheet.range("A1:H1").style({
+        bold: true,
+        horizontalAlignment: "center",
+        verticalAlignment: "center",
+      });
+
+      sheet.range("A1:A1").style({
+        fill: "1F4E78",
+        fontColor: "FFFFFF",
+      });
+
+      sheet.range("D1:D1").style({
+        fill: "1F4E78",
+        fontColor: "FFFFFF",
+      });
+
+      sheet.range("G1:G1").style({
+        fill: "1F4E78",
+        fontColor: "FFFFFF",
+      });
+
+      sheet.range("B1:B1").style({
+        fill: "D9EAF7",
+        bold: true,
+      });
+
+      sheet.range("E1:E1").style({
+        fill: "D9EAF7",
+        bold: true,
+        numberFormat: "0.000",
+      });
+
+      sheet.range("H1:H1").style({
+        fill: "D9EAF7",
+        bold: true,
+        numberFormat: "0.000",
+      });
+
+      // عناوين الأعمدة الأساسية: كل عنوان يمتد على صفين
+      const baseHeaders = [
+        "كود المورد",
+        "اسم المورد",
+        "كود الصنف (Barcode)",
+        "رقم الصنف (Itemean)",
+        "اسم الصنف",
+        "أعلى معامل",
+        "التكلفة",
+      ];
+
+      baseHeaders.forEach((header, index) => {
+        const column = index + 1;
+
+        sheet.cell(3, column).value(header);
+        sheet.range(3, column, 4, column).merged(true);
+      });
+
+      // عنوان كل فئة مدمج فوق الهامش وسعر البيع
+      SELLING_CATEGORIES.forEach((category, index) => {
+        const marginColumn = 8 + index * 2;
+        const sellingColumn = marginColumn + 1;
+
+        sheet
+          .range(3, marginColumn, 3, sellingColumn)
+          .merged(true);
+
+        sheet.cell(3, marginColumn).value(category.name);
+
+        sheet.cell(4, marginColumn).value("هامش الربح %");
+        sheet.cell(4, sellingColumn).value("سعر البيع");
+      });
+
+      // إدراج بيانات الأصناف بداية من الصف الخامس
+      sheet.cell(firstDataRow, 1).value(rows);
+
+      // تنسيق عناوين الجدول
+      sheet.range(3, 1, 3, totalColumns).style({
+        bold: true,
+        fill: "1F4E78",
+        fontColor: "FFFFFF",
+        horizontalAlignment: "center",
+        verticalAlignment: "center",
+        wrapText: true,
+      });
+
+      sheet.range(4, 1, 4, totalColumns).style({
+        bold: true,
+        fill: "D9EAF7",
+        fontColor: "1F2937",
+        horizontalAlignment: "center",
+        verticalAlignment: "center",
+        wrapText: true,
+      });
+
+      // تنسيق بيانات الأصناف
+      if (rows.length) {
+        sheet
+          .range(firstDataRow, 1, lastDataRow, totalColumns)
+          .style({
+            horizontalAlignment: "center",
+            verticalAlignment: "center",
+            wrapText: true,
+          });
+
+        // تنسيق المعامل والتكلفة
+        sheet
+          .range(firstDataRow, 6, lastDataRow, 7)
+          .style("numberFormat", "0.000");
+
+        // تنسيق الهوامش وأسعار البيع
+        SELLING_CATEGORIES.forEach((category, index) => {
+          const marginColumn = 8 + index * 2;
+          const sellingColumn = marginColumn + 1;
+
+          sheet
+            .range(
+              firstDataRow,
+              marginColumn,
+              lastDataRow,
+              marginColumn,
+            )
+            .style("numberFormat", '0.00"%"');
+
+          sheet
+            .range(
+              firstDataRow,
+              sellingColumn,
+              lastDataRow,
+              sellingColumn,
+            )
+            .style("numberFormat", "0.000");
+        });
+
+        // حدود خفيفة لتمييز الصفوف والأعمدة
+        sheet
+          .range(firstDataRow, 1, lastDataRow, totalColumns)
+          .style({
+            border: {
+              style: "thin",
+              color: "D9E2F3",
+            },
+          });
+      }
+
+      // ارتفاعات الصفوف
+      sheet.row(1).height(30);
+      sheet.row(3).height(30);
+      sheet.row(4).height(28);
+
+      for (
+        let row = firstDataRow;
+        row <= lastDataRow;
+        row += 1
+      ) {
+        sheet.row(row).height(25);
+      }
+
+      // عرض الأعمدة الأساسية
+      sheet.column(1).width(15);
+      sheet.column(2).width(24);
+      sheet.column(3).width(20);
+      sheet.column(4).width(20);
+      sheet.column(5).width(30);
+      sheet.column(6).width(15);
+      sheet.column(7).width(15);
+
+      // عرض أعمدة الفئات
+      for (
+        let column = 8;
+        column <= totalColumns;
+        column += 1
+      ) {
+        sheet.column(column).width(17);
+      }
+
+      // تثبيت صفوف العناوين
+      sheet.freezePanes(4, 0);
+
+      const buffer = await workbook.outputAsync();
+
+      res.setHeader(
+        "Content-Type",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      );
+
+      res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="daily-exchange-${exchangeDate}.xlsx"`,
+      );
+
+      return res.send(Buffer.from(buffer));
+    } catch (error) {
+      console.error("Daily exchange Excel export error:", error);
+
+      return res.status(500).json({
+        success: false,
+        message: "حدث خطأ أثناء تصدير ملف البورصة",
+      });
+    }
+  }
+}
+
+export default DailyExchangeExportController;

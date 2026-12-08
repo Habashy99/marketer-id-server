@@ -383,18 +383,26 @@ class SupplierFactorsController {
   /* Get Branches                                                            */
   /* ---------------------------------------------------------------------- */
 
+
   static async getBranches(req, res) {
     try {
       const pool = await retailPoolPromise;
 
       const result = await pool.request().query(`
         SELECT
-          branch AS id,
-          LTRIM(RTRIM(a_name)) AS name,
-          LTRIM(RTRIM(l_name)) AS englishName
-        FROM dbo.sys_branch
-        WHERE warehouse = 1
-        ORDER BY branch;
+          b.branch AS id,
+          LTRIM(RTRIM(b.a_name)) AS name,
+          LTRIM(RTRIM(b.l_name)) AS englishName,
+          b.govern AS governorateId,
+          LTRIM(RTRIM(g.a_name)) AS governorateName,
+          LTRIM(RTRIM(g.l_name)) AS governorateEnglishName
+        FROM dbo.sys_branch b
+        LEFT JOIN dbo.sys_govern g
+          ON g.govern = b.govern
+        WHERE b.warehouse = 1
+        ORDER BY
+          g.a_name,
+          b.a_name;
       `);
 
       return res.status(200).json({
