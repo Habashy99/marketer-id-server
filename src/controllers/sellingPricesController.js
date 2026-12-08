@@ -1,3 +1,4 @@
+
 import { retailPoolPromise, sql } from "../config/db.js";
 
 /* -------------------------------------------------------------------------- */
@@ -17,8 +18,65 @@ const SELLING_CATEGORIES = [
 const toText = (value) => String(value ?? "").trim();
 
 const toNumber = (value, fallback = 0) => {
+  if (value === null || value === undefined || value === "") {
+    return fallback;
+  }
+
   const number = Number(value);
   return Number.isFinite(number) ? number : fallback;
+};
+
+const roundTo = (value, digits = 3) => {
+  const factor = 10 ** digits;
+  return Math.round((toNumber(value) + Number.EPSILON) * factor) / factor;
+};
+
+const normalizeCalculationMethod = (value) =>
+  String(value ?? "").trim().toUpperCase() === "FACTOR_THEN_AMOUNT"
+    ? "FACTOR_THEN_AMOUNT"
+    : "AMOUNT_THEN_FACTOR";
+
+/**
+ * نفس معادلة costRecalculationService.js بالضبط.
+ *
+ * AMOUNT_THEN_FACTOR:
+ * (ExchangePrice + AdditionalAmount) * Factor
+ *
+ * FACTOR_THEN_AMOUNT:
+ * (ExchangePrice * Factor) + AdditionalAmount
+ */
+const calculateSupplierCost = ({
+  exchangePrice,
+  additionalAmount,
+  factor,
+  calculationMethod,
+}) => {
+  const price = Number(exchangePrice);
+  const amount = Number(additionalAmount ?? 0);
+  const multiplier = Number(factor);
+
+  if (
+    !Number.isFinite(price) ||
+    !Number.isFinite(amount) ||
+    !Number.isFinite(multiplier) ||
+    price <= 0 ||
+    multiplier <= 0
+  ) {
+    return null;
+  }
+
+  const method = normalizeCalculationMethod(calculationMethod);
+
+  const result =
+    method === "FACTOR_THEN_AMOUNT"
+      ? price * multiplier + amount
+      : (price + amount) * multiplier;
+
+  if (!Number.isFinite(result) || result <= 0) {
+    return null;
+  }
+
+  return roundTo(result, 3);
 };
 
 const isValidDate = (value) => {
@@ -87,7 +145,10 @@ const getSupplierNames = async (supplierIds) => {
   `);
 
   return new Map(
-    result.recordset.map((supplier) => [Number(supplier.supplierId), supplier]),
+    result.recordset.map((supplier) => [
+      Number(supplier.supplierId),
+      supplier,
+    ]),
   );
 };
 
@@ -118,92 +179,101 @@ const sellingPricesController = {
       const pool = await retailPoolPromise;
       const asOfDate = getAsOfDate(req);
 
-      const result = await pool.request().input("AsOfDate", sql.Date, asOfDate)
+      const result = await pool
+        .request()
+        .input("AsOfDate", sql.Date, asOfDate)
         .query(`
-        SELECT
-          cp.Id AS productId,
-          cp.ProductCode AS productCode,
-          LTRIM(RTRIM(ISNULL(cp.Itemean, ''))) AS itemean,
-          LTRIM(RTRIM(ISNULL(cp.Barcode, ''))) AS barcode,
-          cp.ProductName AS productName,
-          cp.ProductCategory AS productCategory,
-          cp.ExchangeType AS exchangeType,
-          cp.BaseUnit AS baseUnit,
-          cp.IsActive AS isActive,
+          SELECT
+            cp.Id AS productId,
+            cp.ProductCode AS productCode,
+            LTRIM(RTRIM(ISNULL(cp.Itemean, ''))) AS itemean,
+            LTRIM(RTRIM(ISNULL(cp.Barcode, ''))) AS barcode,
+            cp.ProductName AS productName,
+            cp.ProductCategory AS productCategory,
+            cp.ExchangeType AS exchangeType,
+            cp.BaseUnit AS baseUnit,
+            cp.IsActive AS isActive,
 
-          CASE
-            WHEN UPPER(ISNULL(cp.ProductCategory, '')) IN ('MANUFACTURED', 'PACKED')
-              THEN CAST(1 AS BIT)
-            WHEN EXISTS (
-              SELECT 1
-              FROM dbo.DailyExchangeProducts dep
-              WHERE dep.ProductId = cp.Id
-                AND EXISTS (
-                  SELECT 1
-                  FROM dbo.DailyExchanges dx
-                  WHERE dx.Id = dep.ExchangeId
-                    AND dx.ExchangeDate <= @AsOfDate
-                )
+            CASE
+              WHEN UPPER(ISNULL(cp.ProductCategory, ''))
+                IN ('MANUFACTURED', 'PACKED')
+                THEN CAST(1 AS BIT)
+
+              WHEN EXISTS (
+                SELECT 1
+                FROM dbo.DailyExchangeProducts dep
+                WHERE dep.ProductId = cp.Id
+                  AND EXISTS (
+                    SELECT 1
+                    FROM dbo.DailyExchanges dx
+                    WHERE dx.Id = dep.ExchangeId
+                      AND dx.ExchangeDate <= @AsOfDate
+                  )
+              )
+                THEN CAST(1 AS BIT)
+
+              WHEN EXISTS (
+                SELECT 1
+                FROM dbo.CostProductSuppliers cps
+                WHERE cps.ProductId = cp.Id
+                  AND cps.IsActive = 1
+              )
+                THEN CAST(1 AS BIT)
+
+              ELSE CAST(0 AS BIT)
+            END AS isMarginEligible,
+
+            currentCost.TotalCost AS totalCost,
+            currentCost.OutputQuantity AS outputQuantity,
+            currentCost.UnitCost AS unitCost,
+            currentCost.EffectiveDate AS costEffectiveDate,
+            currentCost.RecipeId AS recipeId,
+
+            recipe.VersionNumber AS recipeVersion,
+            recipe.OutputUnit AS recipeOutputUnit
+
+          FROM dbo.CostProducts cp
+
+          OUTER APPLY (
+            SELECT TOP (1)
+              pcc.TotalCost,
+              pcc.OutputQuantity,
+              pcc.UnitCost,
+              pcc.EffectiveDate,
+              pcc.RecipeId
+            FROM dbo.ProductCurrentCosts pcc
+            WHERE pcc.ProductId = cp.Id
+              AND pcc.EffectiveDate <= @AsOfDate
+            ORDER BY pcc.EffectiveDate DESC, pcc.Id DESC
+          ) currentCost
+
+          LEFT JOIN dbo.ProductRecipes recipe
+            ON recipe.Id = currentCost.RecipeId
+
+          WHERE cp.IsActive = 1
+            AND (
+              UPPER(ISNULL(cp.ProductCategory, ''))
+                IN ('MANUFACTURED', 'PACKED')
+
+              OR EXISTS (
+                SELECT 1
+                FROM dbo.DailyExchangeProducts dep
+                INNER JOIN dbo.DailyExchanges dx
+                  ON dx.Id = dep.ExchangeId
+                WHERE dep.ProductId = cp.Id
+                  AND dx.ExchangeDate <= @AsOfDate
+              )
+
+              OR EXISTS (
+                SELECT 1
+                FROM dbo.CostProductSuppliers cps
+                WHERE cps.ProductId = cp.Id
+                  AND cps.IsActive = 1
+              )
             )
-              THEN CAST(1 AS BIT)
-            WHEN EXISTS (
-              SELECT 1
-              FROM dbo.CostProductSuppliers cps
-              WHERE cps.ProductId = cp.Id
-                AND cps.IsActive = 1
-            )
-              THEN CAST(1 AS BIT)
-            ELSE CAST(0 AS BIT)
-          END AS isMarginEligible,
 
-          currentCost.TotalCost AS totalCost,
-          currentCost.OutputQuantity AS outputQuantity,
-          currentCost.UnitCost AS unitCost,
-          currentCost.EffectiveDate AS costEffectiveDate,
-          currentCost.RecipeId AS recipeId,
-
-          recipe.VersionNumber AS recipeVersion,
-          recipe.OutputUnit AS recipeOutputUnit
-
-        FROM dbo.CostProducts cp
-
-        OUTER APPLY (
-          SELECT TOP 1
-            pcc.TotalCost,
-            pcc.OutputQuantity,
-            pcc.UnitCost,
-            pcc.EffectiveDate,
-            pcc.RecipeId
-          FROM dbo.ProductCurrentCosts pcc
-          WHERE pcc.ProductId = cp.Id
-            AND pcc.EffectiveDate <= @AsOfDate
-          ORDER BY pcc.EffectiveDate DESC, pcc.Id DESC
-        ) currentCost
-
-        LEFT JOIN dbo.ProductRecipes recipe
-          ON recipe.Id = currentCost.RecipeId
-
-        WHERE cp.IsActive = 1
-          AND (
-            UPPER(ISNULL(cp.ProductCategory, '')) IN ('MANUFACTURED', 'PACKED')
-            OR EXISTS (
-              SELECT 1
-              FROM dbo.DailyExchangeProducts dep
-              INNER JOIN dbo.DailyExchanges dx
-                ON dx.Id = dep.ExchangeId
-              WHERE dep.ProductId = cp.Id
-                AND dx.ExchangeDate <= @AsOfDate
-            )
-            OR EXISTS (
-              SELECT 1
-              FROM dbo.CostProductSuppliers cps
-              WHERE cps.ProductId = cp.Id
-                AND cps.IsActive = 1
-            )
-          )
-
-        ORDER BY cp.ProductName;
-      `);
+          ORDER BY cp.ProductName;
+        `);
 
       return res.status(200).json({
         success: true,
@@ -224,217 +294,364 @@ const sellingPricesController = {
       const pool = await retailPoolPromise;
       const asOfDate = getAsOfDate(req);
 
-      const result = await pool.request().input("AsOfDate", sql.Date, asOfDate)
+      const result = await pool
+        .request()
+        .input("AsOfDate", sql.Date, asOfDate)
         .query(`
-        
-SELECT
-    cp.Id AS productId,
-    cp.ProductCode AS productCode,
-    LTRIM(RTRIM(ISNULL(cp.Itemean, ''))) AS itemean,
-    LTRIM(RTRIM(ISNULL(cp.Barcode, ''))) AS barcode,
-    cp.ProductName AS productName,
-    cp.ProductCategory AS productCategory,
-    cp.ExchangeType AS productExchangeType,
-    cp.BaseUnit AS baseUnit,
+          SELECT
+            cp.Id AS productId,
+            cp.ProductCode AS productCode,
+            LTRIM(RTRIM(ISNULL(cp.Itemean, ''))) AS itemean,
+            LTRIM(RTRIM(ISNULL(cp.Barcode, ''))) AS barcode,
+            cp.ProductName AS productName,
+            cp.ProductCategory AS productCategory,
+            cp.ExchangeType AS productExchangeType,
+            cp.BaseUnit AS baseUnit,
 
-    cps.SupplierId AS supplierId,
+            cps.SupplierId AS supplierId,
 
-    factorData.SupplierFactorId AS supplierFactorId,
-    factorData.SupplierFactorProductId AS supplierFactorProductId,
-    factorData.BaseFactor AS baseFactor,
-    factorData.HighestFactor AS highestFactor,
+            factorData.SupplierFactorId AS supplierFactorId,
+            factorData.SupplierFactorProductId AS supplierFactorProductId,
 
-    ISNULL(factorData.BranchHighestFactor, 0)
-        AS branchHighestFactor,
+            factorData.BaseFactor AS baseFactor,
+            factorData.BaseAdditionalAmount AS baseAdditionalAmount,
+            factorData.HighestFactor AS highestFactor,
 
-    exchangeData.ExchangeId AS exchangeId,
-    exchangeData.ExchangeDate AS exchangeDate,
-    exchangeData.ExchangeType AS exchangeType,
-    exchangeData.WhitePrice AS whitePrice,
-    exchangeData.BaladiPrice AS baladiPrice,
-    exchangeData.ExchangePrice AS baseExchangePrice,
+            ISNULL(factorData.BranchHighestFactor, 0)
+              AS branchHighestFactor,
 
-    storedCost.ExchangePrice AS supplierExchangePrice,
-    storedCost.HighestFactor AS storedHighestFactor,
-    storedCost.CostPrice AS storedCostPrice,
+            factorData.AppliedFactor AS factor,
+            factorData.AppliedAdditionalAmount AS additionalAmount,
+            factorData.CalculationMethod AS calculationMethod,
+            factorData.PriceSource AS priceSource,
+            factorData.BranchId AS branchId,
+            factorData.CalculatedCost AS calculatedFactorCost,
 
-    currentCost.UnitCost AS manufacturingUnitCost,
-    currentCost.TotalCost AS manufacturingTotalCost,
-    currentCost.OutputQuantity AS manufacturingOutputQuantity,
-    currentCost.RecipeId AS recipeId,
+            exchangeData.ExchangeId AS exchangeId,
+            exchangeData.ExchangeDate AS exchangeDate,
+            exchangeData.ExchangeType AS exchangeType,
+            exchangeData.WhitePrice AS whitePrice,
+            exchangeData.BaladiPrice AS baladiPrice,
+            exchangeData.ExchangePrice AS baseExchangePrice,
 
-    CASE
-        WHEN cps.SupplierId IS NULL THEN NULL
+            storedCost.ExchangePrice AS supplierExchangePrice,
+            storedCost.HighestFactor AS storedHighestFactor,
+            storedCost.AdditionalAmount AS storedAdditionalAmount,
+            storedCost.CostPrice AS storedCostPrice,
 
-        WHEN storedCost.CostPrice IS NOT NULL
-            THEN storedCost.CostPrice
+            currentCost.UnitCost AS manufacturingUnitCost,
+            currentCost.TotalCost AS manufacturingTotalCost,
+            currentCost.OutputQuantity AS manufacturingOutputQuantity,
+            currentCost.RecipeId AS recipeId,
 
-        WHEN storedCost.ExchangePrice IS NOT NULL
-            THEN storedCost.ExchangePrice *
-                COALESCE(
+            CASE
+              WHEN cps.SupplierId IS NULL THEN NULL
+
+              /*
+               * الدواجن:
+               * عند وجود معامل فعال، نستخدم التكلفة المحسوبة من المعامل
+               * وطريقة الحساب والمبلغ الإضافي الحاليين.
+               *
+               * لا نسمح للتكلفة القديمة في SupplierProductCosts
+               * أن تتغلب على الحساب الحالي.
+               */
+              WHEN UPPER(LTRIM(RTRIM(ISNULL(cp.ProductCategory, ''))))
+                = 'POULTRY'
+                AND factorData.CalculatedCost IS NOT NULL
+                THEN factorData.CalculatedCost
+
+              /*
+               * المنتجات الأخرى:
+               * نحافظ على مصدر التكلفة المحفوظ السابق.
+               */
+              WHEN storedCost.CostPrice IS NOT NULL
+                THEN storedCost.CostPrice
+
+              WHEN storedCost.ExchangePrice IS NOT NULL
+                THEN storedCost.ExchangePrice *
+                  COALESCE(
                     NULLIF(storedCost.HighestFactor, 0),
-                    NULLIF(factorData.BranchHighestFactor, 0),
                     NULLIF(factorData.HighestFactor, 0),
                     NULLIF(factorData.BaseFactor, 0),
                     1
-                )
+                  )
 
-        WHEN UPPER(ISNULL(cp.ProductCategory, '')) = 'POULTRY'
-            THEN exchangeData.ExchangePrice *
-                COALESCE(
-                    NULLIF(factorData.BranchHighestFactor, 0),
-                    NULLIF(factorData.HighestFactor, 0),
-                    NULLIF(factorData.BaseFactor, 0),
-                    1
-                )
+              WHEN UPPER(LTRIM(RTRIM(ISNULL(cp.ProductCategory, ''))))
+                = 'POULTRY'
+                THEN factorData.CalculatedCost
 
-        ELSE currentCost.UnitCost
-    END AS supplierCost,
+              ELSE currentCost.UnitCost
+            END AS supplierCost,
 
-    CASE
-        WHEN storedCost.ExchangePrice IS NOT NULL
-            THEN storedCost.ExchangePrice
-        ELSE exchangeData.ExchangePrice
-    END AS appliedExchangePrice,
+            CASE
+              WHEN UPPER(LTRIM(RTRIM(ISNULL(cp.ProductCategory, ''))))
+                = 'POULTRY'
+                AND factorData.CalculatedCost IS NOT NULL
+                THEN exchangeData.ExchangePrice
 
-    CASE
-        WHEN storedCost.HighestFactor IS NOT NULL
-            THEN storedCost.HighestFactor
+              WHEN storedCost.ExchangePrice IS NOT NULL
+                THEN storedCost.ExchangePrice
 
-        WHEN factorData.BranchHighestFactor IS NOT NULL
-            AND factorData.BranchHighestFactor > 0
-            THEN factorData.BranchHighestFactor
+              ELSE exchangeData.ExchangePrice
+            END AS appliedExchangePrice,
 
-        ELSE COALESCE(
-            factorData.HighestFactor,
-            factorData.BaseFactor
-        )
-    END AS appliedFactor
+            CASE
+              WHEN UPPER(LTRIM(RTRIM(ISNULL(cp.ProductCategory, ''))))
+                = 'POULTRY'
+                AND factorData.AppliedFactor IS NOT NULL
+                THEN factorData.AppliedFactor
 
-FROM dbo.CostProducts cp
+              WHEN storedCost.HighestFactor IS NOT NULL
+                THEN storedCost.HighestFactor
 
-LEFT JOIN dbo.CostProductSuppliers cps
-    ON cps.ProductId = cp.Id
-   AND cps.IsActive = 1
+              ELSE COALESCE(
+                NULLIF(factorData.HighestFactor, 0),
+                factorData.BaseFactor
+              )
+            END AS appliedFactor
 
-OUTER APPLY (
-    SELECT TOP 1
-        dep.ExchangeType
-    FROM dbo.DailyExchangeProducts dep
-    INNER JOIN dbo.DailyExchanges dx
-        ON dx.Id = dep.ExchangeId
-    WHERE dep.ProductId = cp.Id
-      AND dx.ExchangeDate <= @AsOfDate
-    ORDER BY
-        dx.ExchangeDate DESC,
-        dx.Id DESC,
-        dep.Id DESC
-) productExchangeType
+          FROM dbo.CostProducts cp
 
-OUTER APPLY (
-    SELECT TOP 1
-        dx.Id AS ExchangeId,
-        dx.ExchangeDate,
+          LEFT JOIN dbo.CostProductSuppliers cps
+            ON cps.ProductId = cp.Id
+           AND cps.IsActive = 1
 
-        COALESCE(
-            productExchangeType.ExchangeType,
-            cp.ExchangeType,
-            'WHITE'
-        ) AS ExchangeType,
+          /* -------------------------------------------------------------- */
+          /* Latest exchange type assigned to the product                  */
+          /* -------------------------------------------------------------- */
 
-        dx.WhitePrice,
-        dx.BaladiPrice,
+          OUTER APPLY (
+            SELECT TOP (1)
+              dep.ExchangeType
+            FROM dbo.DailyExchangeProducts dep
+            INNER JOIN dbo.DailyExchanges dx
+              ON dx.Id = dep.ExchangeId
+            WHERE dep.ProductId = cp.Id
+              AND dx.ExchangeDate <= @AsOfDate
+            ORDER BY
+              dx.ExchangeDate DESC,
+              dx.Id DESC,
+              dep.Id DESC
+          ) productExchangeType
 
-        CASE
-            WHEN UPPER(COALESCE(
+          /* -------------------------------------------------------------- */
+          /* Latest exchange price                                          */
+          /* -------------------------------------------------------------- */
+
+          OUTER APPLY (
+            SELECT TOP (1)
+              dx.Id AS ExchangeId,
+              dx.ExchangeDate,
+
+              COALESCE(
                 productExchangeType.ExchangeType,
                 cp.ExchangeType,
                 'WHITE'
-            )) = 'BALADI'
-                THEN dx.BaladiPrice
-            ELSE dx.WhitePrice
-        END AS ExchangePrice
+              ) AS ExchangeType,
 
-    FROM dbo.DailyExchanges dx
-    WHERE dx.ExchangeDate <= @AsOfDate
-    ORDER BY dx.ExchangeDate DESC, dx.Id DESC
-) exchangeData
+              dx.WhitePrice,
+              dx.BaladiPrice,
 
-OUTER APPLY (
-    SELECT TOP 1
-        sf.Id AS SupplierFactorId,
-        sfp.Id AS SupplierFactorProductId,
-        sfp.BaseFactor,
-        sfp.HighestFactor,
-        branchFactor.BranchHighestFactor
+              CASE
+                WHEN UPPER(COALESCE(
+                  productExchangeType.ExchangeType,
+                  cp.ExchangeType,
+                  'WHITE'
+                )) = 'BALADI'
+                  THEN dx.BaladiPrice
+                ELSE dx.WhitePrice
+              END AS ExchangePrice
 
-    FROM dbo.SupplierFactors sf
+            FROM dbo.DailyExchanges dx
+            WHERE dx.ExchangeDate <= @AsOfDate
+            ORDER BY dx.ExchangeDate DESC, dx.Id DESC
+          ) exchangeData
 
-    INNER JOIN dbo.SupplierFactorProducts sfp
-        ON sfp.SupplierFactorId = sf.Id
+          /* -------------------------------------------------------------- */
+          /* Current active supplier factor                                 */
+          /* Select the highest actual cost, not the highest factor.       */
+          /* -------------------------------------------------------------- */
 
-    OUTER APPLY (
-        SELECT
-            MAX(sfo.Factor) AS BranchHighestFactor
-        FROM dbo.SupplierFactorBranchOverrides sfo
-        WHERE sfo.SupplierFactorProductId = sfp.Id
-    ) branchFactor
+          OUTER APPLY (
+            SELECT TOP (1)
+              sf.Id AS SupplierFactorId,
+              sfp.Id AS SupplierFactorProductId,
 
-    WHERE sf.SupplierId = cps.SupplierId
-      AND sfp.ProductId = cp.Id
-      AND sf.StartDate <= @AsOfDate
-      AND (
-          sf.EndDate IS NULL
-          OR sf.EndDate >= @AsOfDate
-      )
+              sfp.BaseFactor,
+              ISNULL(sfp.BaseAdditionalAmount, 0) AS BaseAdditionalAmount,
+              sfp.HighestFactor,
 
-    ORDER BY
-        COALESCE(
-            NULLIF(branchFactor.BranchHighestFactor, 0),
-            NULLIF(sfp.HighestFactor, 0),
-            NULLIF(sfp.BaseFactor, 0),
-            0
-        ) DESC,
-        sf.StartDate DESC,
-        sf.Id DESC,
-        sfp.Id DESC
-) factorData
+              ISNULL(branchFactor.BranchHighestFactor, 0)
+                AS BranchHighestFactor,
 
-OUTER APPLY (
-    SELECT TOP 1
-        spc.ExchangePrice,
-        spc.HighestFactor,
-        spc.CostPrice,
-        spc.EffectiveDate
-    FROM dbo.SupplierProductCosts spc
-    WHERE spc.ProductId = cp.Id
-      AND spc.SupplierId = cps.SupplierId
-      AND spc.EffectiveDate <= @AsOfDate
-      AND (
-          exchangeData.ExchangeId IS NULL
-          OR spc.ExchangeId = exchangeData.ExchangeId
-      )
-    ORDER BY spc.EffectiveDate DESC, spc.Id DESC
-) storedCost
+              selectedFactor.Factor AS AppliedFactor,
+              selectedFactor.AdditionalAmount AS AppliedAdditionalAmount,
+              selectedFactor.CalculationMethod,
+              selectedFactor.PriceSource,
+              selectedFactor.BranchId,
+              selectedFactor.CalculatedCost
 
-OUTER APPLY (
-    SELECT TOP 1
-        pcc.UnitCost,
-        pcc.TotalCost,
-        pcc.OutputQuantity,
-        pcc.RecipeId
-    FROM dbo.ProductCurrentCosts pcc
-    WHERE pcc.ProductId = cp.Id
-      AND pcc.EffectiveDate <= @AsOfDate
-    ORDER BY pcc.EffectiveDate DESC, pcc.Id DESC
-) currentCost
+            FROM dbo.SupplierFactors sf
 
-WHERE cp.IsActive = 1
-  AND UPPER(LTRIM(RTRIM(ISNULL(cp.ProductCategory, ''))))
-      IN ('POULTRY', 'MANUFACTURED', 'PACKED')
+            INNER JOIN dbo.SupplierFactorProducts sfp
+              ON sfp.SupplierFactorId = sf.Id
+             AND sfp.ProductId = cp.Id
 
-ORDER BY cp.ProductName, cps.SupplierId;
+            /* Compatibility value only: not used to select the cost. */
+            OUTER APPLY (
+              SELECT
+                MAX(sfo.Factor) AS BranchHighestFactor
+              FROM dbo.SupplierFactorBranchOverrides sfo
+              WHERE sfo.SupplierFactorProductId = sfp.Id
+            ) branchFactor
 
+            /*
+             * Build candidates from:
+             * 1. Base factor + base additional amount.
+             * 2. Every branch override + its own additional amount.
+             *
+             * Factor and additional amount always come from the same row.
+             */
+            CROSS APPLY (
+              SELECT TOP (1)
+                candidates.Factor,
+                candidates.AdditionalAmount,
+                candidates.PriceSource,
+                candidates.BranchId,
+
+                CASE
+                  WHEN ISNULL(
+                    sfp.CalculationMethod,
+                    'AMOUNT_THEN_FACTOR'
+                  ) = 'FACTOR_THEN_AMOUNT'
+                    THEN 'FACTOR_THEN_AMOUNT'
+                  ELSE 'AMOUNT_THEN_FACTOR'
+                END AS CalculationMethod,
+
+                CAST(
+                  ROUND(
+                    CASE
+                      WHEN ISNULL(
+                        sfp.CalculationMethod,
+                        'AMOUNT_THEN_FACTOR'
+                      ) = 'FACTOR_THEN_AMOUNT'
+                        THEN
+                          exchangeData.ExchangePrice * candidates.Factor
+                          + candidates.AdditionalAmount
+
+                      ELSE
+                        (
+                          exchangeData.ExchangePrice
+                          + candidates.AdditionalAmount
+                        ) * candidates.Factor
+                    END,
+                    3
+                  )
+                  AS DECIMAL(18, 3)
+                ) AS CalculatedCost
+
+              FROM (
+                SELECT
+                  sfp.BaseFactor AS Factor,
+                  ISNULL(sfp.BaseAdditionalAmount, 0)
+                    AS AdditionalAmount,
+                  N'سعر البورصة العام' AS PriceSource,
+                  CAST(NULL AS INT) AS BranchId
+
+                UNION ALL
+
+                SELECT
+                  sfo.Factor,
+                  ISNULL(sfo.AdditionalAmount, 0),
+                  CONCAT(N'فرع رقم ', sfo.BranchId),
+                  sfo.BranchId
+                FROM dbo.SupplierFactorBranchOverrides sfo
+                WHERE sfo.SupplierFactorProductId = sfp.Id
+              ) candidates
+
+              WHERE candidates.Factor IS NOT NULL
+                AND candidates.Factor > 0
+
+              ORDER BY
+                CASE
+                  WHEN ISNULL(
+                    sfp.CalculationMethod,
+                    'AMOUNT_THEN_FACTOR'
+                  ) = 'FACTOR_THEN_AMOUNT'
+                    THEN
+                      exchangeData.ExchangePrice * candidates.Factor
+                      + candidates.AdditionalAmount
+
+                  ELSE
+                    (
+                      exchangeData.ExchangePrice
+                      + candidates.AdditionalAmount
+                    ) * candidates.Factor
+                END DESC
+            ) selectedFactor
+
+            WHERE sf.SupplierId = cps.SupplierId
+              AND sf.StartDate <= @AsOfDate
+              AND (
+                sf.EndDate IS NULL
+                OR sf.EndDate >= @AsOfDate
+              )
+
+            /*
+             * إذا كان للمورد أكثر من سجل معامل فعال،
+             * نختار السجل صاحب أعلى تكلفة فعلية.
+             */
+            ORDER BY
+              selectedFactor.CalculatedCost DESC,
+              sf.StartDate DESC,
+              sf.Id DESC,
+              sfp.Id DESC
+          ) factorData
+
+          /* -------------------------------------------------------------- */
+          /* Persisted supplier cost                                        */
+          /* Used as fallback, not as priority over a current poultry factor */
+          /* -------------------------------------------------------------- */
+
+          OUTER APPLY (
+            SELECT TOP (1)
+              spc.ExchangePrice,
+              spc.HighestFactor,
+              spc.AdditionalAmount,
+              spc.CostPrice,
+              spc.EffectiveDate
+            FROM dbo.SupplierProductCosts spc
+            WHERE spc.ProductId = cp.Id
+              AND spc.SupplierId = cps.SupplierId
+              AND spc.EffectiveDate <= @AsOfDate
+              AND (
+                exchangeData.ExchangeId IS NULL
+                OR spc.ExchangeId = exchangeData.ExchangeId
+              )
+            ORDER BY spc.EffectiveDate DESC, spc.Id DESC
+          ) storedCost
+
+          /* -------------------------------------------------------------- */
+          /* Manufacturing cost                                             */
+          /* -------------------------------------------------------------- */
+
+          OUTER APPLY (
+            SELECT TOP (1)
+              pcc.UnitCost,
+              pcc.TotalCost,
+              pcc.OutputQuantity,
+              pcc.RecipeId
+            FROM dbo.ProductCurrentCosts pcc
+            WHERE pcc.ProductId = cp.Id
+              AND pcc.EffectiveDate <= @AsOfDate
+            ORDER BY pcc.EffectiveDate DESC, pcc.Id DESC
+          ) currentCost
+
+          WHERE cp.IsActive = 1
+            AND UPPER(LTRIM(RTRIM(ISNULL(cp.ProductCategory, ''))))
+              IN ('POULTRY', 'MANUFACTURED', 'PACKED')
+
+          ORDER BY cp.ProductName, cps.SupplierId;
         `);
 
       const rows = result.recordset;
@@ -493,20 +710,70 @@ ORDER BY cp.ProductName, cps.SupplierId;
           const supplier = supplierNames.get(supplierId);
 
           const cost =
-            row.supplierCost === null ? null : toNumber(row.supplierCost);
+            row.supplierCost === null
+              ? null
+              : toNumber(row.supplierCost);
+
+          const isPoultry =
+            toText(row.productCategory).toUpperCase() === "POULTRY";
+
+          const calculationMethod = normalizeCalculationMethod(
+            row.calculationMethod,
+          );
 
           product.suppliers.push({
             supplierId,
+
             supplierName: supplier?.supplierName || "",
             supplierEnglishName: supplier?.supplierEnglishName || "",
+
             supplierFactorId: row.supplierFactorId,
+            supplierFactorProductId: row.supplierFactorProductId,
+
             baseFactor: row.baseFactor,
+            baseAdditionalAmount: toNumber(row.baseAdditionalAmount),
+
             highestFactor: row.highestFactor,
             branchHighestFactor: row.branchHighestFactor,
-            appliedFactor: row.appliedFactor,
-            exchangePrice: row.appliedExchangePrice,
+
+            appliedFactor:
+              row.appliedFactor === null || row.appliedFactor === undefined
+                ? null
+                : toNumber(row.appliedFactor),
+
+            additionalAmount:
+              row.additionalAmount === null ||
+              row.additionalAmount === undefined
+                ? 0
+                : toNumber(row.additionalAmount),
+
+            calculationMethod:
+              row.calculationMethod == null
+                ? null
+                : calculationMethod,
+
+            priceSource: row.priceSource || null,
+            branchId: row.branchId ?? null,
+
+            exchangePrice:
+              row.appliedExchangePrice === null ||
+              row.appliedExchangePrice === undefined
+                ? null
+                : toNumber(row.appliedExchangePrice),
+
             cost,
+            calculatedFactorCost:
+              row.calculatedFactorCost === null ||
+              row.calculatedFactorCost === undefined
+                ? null
+                : toNumber(row.calculatedFactorCost),
+
             hasCost: cost !== null && cost > 0,
+
+            isLiveFactorCalculation:
+              isPoultry &&
+              row.calculatedFactorCost !== null &&
+              row.calculatedFactorCost !== undefined,
           });
         }
       }
@@ -514,7 +781,9 @@ ORDER BY cp.ProductName, cps.SupplierId;
       const products = [];
 
       for (const product of grouped.values()) {
-        product.suppliers.sort((a, b) => toNumber(b.cost) - toNumber(a.cost));
+        product.suppliers.sort(
+          (a, b) => toNumber(b.cost) - toNumber(a.cost),
+        );
 
         const suppliersWithCost = product.suppliers.filter(
           (supplier) => supplier.hasCost,
@@ -547,6 +816,7 @@ ORDER BY cp.ProductName, cps.SupplierId;
         }
 
         product.highestSupplier = highestSupplier;
+
         product.highestCost = highestSupplier
           ? highestSupplier.cost
           : isManufactured
@@ -556,9 +826,14 @@ ORDER BY cp.ProductName, cps.SupplierId;
         products.push(product);
       }
 
+      /* ------------------------------------------------------------------ */
+      /* Active profit margins                                              */
+      /* ------------------------------------------------------------------ */
+
       const marginResult = await pool
         .request()
-        .input("AsOfDate", sql.Date, asOfDate).query(`
+        .input("AsOfDate", sql.Date, asOfDate)
+        .query(`
           SELECT
             Id AS id,
             ProductId AS productId,
@@ -591,13 +866,20 @@ ORDER BY cp.ProductName, cps.SupplierId;
         };
       }
 
+      /* ------------------------------------------------------------------ */
+      /* Selling prices                                                     */
+      /* ------------------------------------------------------------------ */
+
       const responseProducts = products.map((product) => {
-        const categoryMargins = marginsByProduct.get(product.productId) || {};
+        const categoryMargins =
+          marginsByProduct.get(product.productId) || {};
 
         const sellingPrices = {};
 
         for (const category of SELLING_CATEGORIES) {
-          const margin = categoryMargins[category]?.profitMargin ?? 0;
+          const margin =
+            categoryMargins[category]?.profitMargin ?? 0;
+
           const cost = product.highestCost;
 
           sellingPrices[category] =
@@ -620,7 +902,11 @@ ORDER BY cp.ProductName, cps.SupplierId;
         products: responseProducts,
       });
     } catch (error) {
-      return sendError(res, error, "حدث خطأ أثناء حساب تكاليف المنتجات");
+      return sendError(
+        res,
+        error,
+        "حدث خطأ أثناء حساب تكاليف المنتجات",
+      );
     }
   },
 
@@ -633,7 +919,9 @@ ORDER BY cp.ProductName, cps.SupplierId;
       const pool = await retailPoolPromise;
       const asOfDate = getAsOfDate(req);
 
-      const request = pool.request().input("AsOfDate", sql.Date, asOfDate);
+      const request = pool
+        .request()
+        .input("AsOfDate", sql.Date, asOfDate);
 
       let where = `
         WHERE pm.StartDate <= @AsOfDate
@@ -654,6 +942,7 @@ ORDER BY cp.ProductName, cps.SupplierId;
           sql.NVarChar(100),
           toText(req.query.category),
         );
+
         where += " AND pm.SellingCategory = @SellingCategory";
       }
 
@@ -691,7 +980,6 @@ ORDER BY cp.ProductName, cps.SupplierId;
 
   /* ------------------------------------------------------------------------ */
   /* POST /margins                                                            */
-  /* Supports one margin or an array of seven category margins.               */
   /* ------------------------------------------------------------------------ */
 
   async createMargins(req, res) {
@@ -743,8 +1031,12 @@ ORDER BY cp.ProductName, cps.SupplierId;
       }
 
       const normalizedMargins = margins.map((item) => ({
-        sellingCategory: toText(item.sellingCategory ?? item.SellingCategory),
-        profitMargin: getMarginValue(item.profitMargin ?? item.ProfitMargin),
+        sellingCategory: toText(
+          item.sellingCategory ?? item.SellingCategory,
+        ),
+        profitMargin: getMarginValue(
+          item.profitMargin ?? item.ProfitMargin,
+        ),
       }));
 
       const invalidMargin = normalizedMargins.find(
@@ -774,8 +1066,9 @@ ORDER BY cp.ProductName, cps.SupplierId;
 
       const productExists = await pool
         .request()
-        .input("ProductId", sql.BigInt, productId).query(`
-          SELECT TOP 1 Id
+        .input("ProductId", sql.BigInt, productId)
+        .query(`
+          SELECT TOP (1) Id
           FROM dbo.CostProducts
           WHERE Id = @ProductId;
         `);
@@ -798,16 +1091,20 @@ ORDER BY cp.ProductName, cps.SupplierId;
 
         request
           .input("ProductId", sql.BigInt, productId)
-          .input("SellingCategory", sql.NVarChar(100), margin.sellingCategory)
-          .input("ProfitMargin", sql.Decimal(18, 4), margin.profitMargin)
+          .input(
+            "SellingCategory",
+            sql.NVarChar(100),
+            margin.sellingCategory,
+          )
+          .input(
+            "ProfitMargin",
+            sql.Decimal(18, 4),
+            margin.profitMargin,
+          )
           .input("StartDate", sql.Date, startDate)
           .input("EndDate", sql.Date, endDate)
           .input("CreatedBy", sql.Int, createdBy);
 
-        /*
-         * Close the previous active period for this product/category.
-         * The old period ends one day before the new period starts.
-         */
         await request.query(`
           UPDATE dbo.ProductProfitMargins
           SET EndDate = DATEADD(DAY, -1, @StartDate)
@@ -824,8 +1121,16 @@ ORDER BY cp.ProductName, cps.SupplierId;
 
         insertRequest
           .input("ProductId", sql.BigInt, productId)
-          .input("SellingCategory", sql.NVarChar(100), margin.sellingCategory)
-          .input("ProfitMargin", sql.Decimal(18, 4), margin.profitMargin)
+          .input(
+            "SellingCategory",
+            sql.NVarChar(100),
+            margin.sellingCategory,
+          )
+          .input(
+            "ProfitMargin",
+            sql.Decimal(18, 4),
+            margin.profitMargin,
+          )
           .input("StartDate", sql.Date, startDate)
           .input("EndDate", sql.Date, endDate)
           .input("CreatedBy", sql.Int, createdBy);
@@ -881,7 +1186,6 @@ ORDER BY cp.ProductName, cps.SupplierId;
 
   /* ------------------------------------------------------------------------ */
   /* PUT /margins/:id                                                         */
-  /* Updates a specific margin period.                                        */
   /* ------------------------------------------------------------------------ */
 
   async updateMargin(req, res) {
@@ -920,7 +1224,8 @@ ORDER BY cp.ProductName, cps.SupplierId;
         .input("Id", sql.BigInt, id)
         .input("ProfitMargin", sql.Decimal(18, 4), profitMargin)
         .input("StartDate", sql.Date, startDate)
-        .input("EndDate", sql.Date, endDate).query(`
+        .input("EndDate", sql.Date, endDate)
+        .query(`
           UPDATE dbo.ProductProfitMargins
           SET
             ProfitMargin = @ProfitMargin,
@@ -969,7 +1274,10 @@ ORDER BY cp.ProductName, cps.SupplierId;
         });
       }
 
-      const result = await pool.request().input("Id", sql.BigInt, id).query(`
+      const result = await pool
+        .request()
+        .input("Id", sql.BigInt, id)
+        .query(`
           DELETE FROM dbo.ProductProfitMargins
           OUTPUT
             DELETED.Id AS id,
@@ -1017,6 +1325,7 @@ ORDER BY cp.ProductName, cps.SupplierId;
           sql.NVarChar(100),
           toText(req.query.category),
         );
+
         where += " AND pm.SellingCategory = @SellingCategory";
       }
 

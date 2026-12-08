@@ -39,7 +39,8 @@ const isValidDate = (value) => {
   const date = new Date(`${value}T00:00:00.000Z`);
 
   return (
-    !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value
+    !Number.isNaN(date.getTime()) &&
+    date.toISOString().slice(0, 10) === value
   );
 };
 
@@ -55,6 +56,19 @@ const sanitizeFileName = (value = "") =>
 const ALLOWED_EXTENSIONS = ["jpg", "jpeg", "png", "webp", "pdf", "xls", "xlsx"];
 
 const MAX_ATTACHMENT_SIZE = 20 * 1024 * 1024;
+
+const CALCULATION_METHODS = [
+  "AMOUNT_THEN_FACTOR",
+  "FACTOR_THEN_AMOUNT",
+];
+
+const normalizeCalculationMethod = (value) =>
+  value === "FACTOR_THEN_AMOUNT"
+    ? "FACTOR_THEN_AMOUNT"
+    : "AMOUNT_THEN_FACTOR";
+
+const isValidCalculationMethod = (value) =>
+  CALCULATION_METHODS.includes(value);
 
 const normalizeAdditionalAmount = (value, defaultValue = 0) => {
   if (value === undefined || value === null || value === "") {
@@ -76,6 +90,52 @@ const normalizeFactor = (value, defaultValue = null) => {
   return Number.isFinite(factor) && factor > 0 ? factor : null;
 };
 
+const calculateSupplierCost = ({
+  exchangePrice,
+  additionalAmount,
+  factor,
+  calculationMethod,
+}) => {
+  const price = Number(exchangePrice);
+  const amount = Number(additionalAmount ?? 0);
+  const multiplier = Number(factor);
+
+  if (
+    exchangePrice === null ||
+    exchangePrice === undefined ||
+    exchangePrice === "" ||
+    !Number.isFinite(price) ||
+    !Number.isFinite(amount) ||
+    !Number.isFinite(multiplier) ||
+    multiplier <= 0
+  ) {
+    return null;
+  }
+
+  const method = normalizeCalculationMethod(calculationMethod);
+
+  const result =
+    method === "FACTOR_THEN_AMOUNT"
+      ? price * multiplier + amount
+      : (price + amount) * multiplier;
+
+  return Math.round((result + Number.EPSILON) * 10000) / 10000;
+};
+
+const formatDateOnly = (value) => {
+  if (!value) return null;
+
+  if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}/.test(value)) {
+    return value.slice(0, 10);
+  }
+
+  const date = new Date(value);
+
+  return Number.isNaN(date.getTime())
+    ? null
+    : date.toISOString().slice(0, 10);
+};
+
 /* -------------------------------------------------------------------------- */
 /* Cost Recalculation                                                         */
 /* -------------------------------------------------------------------------- */
@@ -84,7 +144,8 @@ const recalculateLatestExchangeCosts = async () => {
   const pool = await retailPoolPromise;
 
   const result = await pool.request().query(`
-    SELECT TOP (1) Id
+    SELECT TOP (1)
+      Id
     FROM dbo.DailyExchanges
     ORDER BY ExchangeDate DESC, Id DESC;
   `);
@@ -177,7 +238,6 @@ const uploadToNextcloud = async ({
   mimeType,
 }) => {
   const relativeDirectory = `${getSupplierFactorsRootFolder()}/${supplierId}`;
-
   const relativePath = `${relativeDirectory}/${fileName}`;
 
   await ensureNextcloudDirectories(relativeDirectory);
@@ -232,14 +292,12 @@ const deleteFromNextcloud = async (relativePath) => {
 
 const getSupplierProducts = async (supplierId = null) => {
   const pool = await retailPoolPromise;
-
   const request = pool.request();
 
   let supplierFilter = "";
 
   if (supplierId !== null) {
     request.input("supplierId", sql.Int, Number(supplierId));
-
     supplierFilter = "AND cps.SupplierId = @supplierId";
   }
 
@@ -289,8 +347,8 @@ const getActiveRetailSuppliers = async () => {
 };
 
 /**
- * HighestFactor مخزن للتوافق مع الاستخدامات الحالية.
- * القيمة المحسوبة دائمًا هي MAX(BaseFactor, أعلى معامل فرع).
+ * HighestFactor مخزن للتوافق مع الاستخدامات الحالية فقط.
+ * حساب التكلفة الفعلي يتم باستخدام معامل ومبلغ نفس الاختيار معًا.
  */
 const recalculateHighestFactor = async (request, periodId, productId) => {
   request.input("periodId", sql.BigInt, periodId);
@@ -431,6 +489,7 @@ class SupplierFactorsController {
         factorsResult,
         overridesResult,
         attachmentsResult,
+        exchangeResult,
       ] = await Promise.all([
         getActiveRetailSuppliers(),
 
@@ -458,6 +517,7 @@ class SupplierFactorsController {
             sfp.BaseAdditionalAmount,
             sfp.HighestFactor,
             sfp.ExchangeType,
+            sfp.CalculationMethod,
             cp.Itemean,
             cp.Barcode,
             cp.ProductName,
@@ -490,6 +550,15 @@ class SupplierFactorsController {
             WebDavPath
           FROM dbo.SupplierFactorAttachments;
         `),
+
+        pool.request().query(`
+          SELECT TOP (1)
+            ExchangeDate,
+            WhitePrice,
+            BaladiPrice
+          FROM dbo.DailyExchanges
+          ORDER BY ExchangeDate DESC, Id DESC;
+        `),
       ]);
 
       const supplierMap = new Map();
@@ -509,7 +578,6 @@ class SupplierFactorsController {
 
       for (const product of products) {
         const supplierId = normalizeId(product.SupplierId);
-
         const supplier = supplierMap.get(supplierId);
 
         if (!supplier) continue;
@@ -533,14 +601,16 @@ class SupplierFactorsController {
 
         supplier.products.push(item);
 
-        productMapBySupplier.set(`${supplierId}:${product.ProductId}`, item);
+        productMapBySupplier.set(
+          `${supplierId}:${product.ProductId}`,
+          item,
+        );
       }
 
       const periodMap = new Map();
 
       for (const row of periodsResult.recordset) {
         const supplierId = normalizeId(row.SupplierId);
-
         const supplier = supplierMap.get(supplierId);
 
         if (!supplier) continue;
@@ -549,18 +619,14 @@ class SupplierFactorsController {
           id: row.Id,
           supplierId,
 
-          startDate: row.StartDate
-            ? new Date(row.StartDate).toISOString().slice(0, 10)
-            : null,
-
-          endDate: row.EndDate
-            ? new Date(row.EndDate).toISOString().slice(0, 10)
-            : null,
+          startDate: formatDateOnly(row.StartDate),
+          endDate: formatDateOnly(row.EndDate),
 
           notes: row.Notes || "",
 
           productFactors: {},
           productAdditionalAmounts: {},
+          productCalculationMethods: {},
           productTypes: {},
 
           overrides: {},
@@ -597,6 +663,9 @@ class SupplierFactorsController {
           row.BaseAdditionalAmount ?? 0,
         );
 
+        period.productCalculationMethods[product.key] =
+          normalizeCalculationMethod(row.CalculationMethod);
+
         period.productTypes[product.key] = String(
           row.ExchangeType || "WHITE",
         ).toLowerCase();
@@ -608,12 +677,13 @@ class SupplierFactorsController {
       }
 
       for (const row of overridesResult.recordset) {
-        const item = periodProductMap.get(String(row.SupplierFactorProductId));
+        const item = periodProductMap.get(
+          String(row.SupplierFactorProductId),
+        );
 
         if (!item) continue;
 
         const { period, product } = item;
-
         const branchId = String(row.BranchId);
 
         if (!period.overrides[product.key]) {
@@ -634,7 +704,10 @@ class SupplierFactorsController {
       const attachmentMap = new Map();
 
       for (const attachment of attachmentsResult.recordset) {
-        attachmentMap.set(String(attachment.SupplierFactorId), attachment);
+        attachmentMap.set(
+          String(attachment.SupplierFactorId),
+          attachment,
+        );
       }
 
       for (const [periodId, period] of periodMap) {
@@ -655,9 +728,30 @@ class SupplierFactorsController {
         .filter((supplier) => supplier.products.length > 0)
         .sort((a, b) => a.name.localeCompare(b.name, "ar"));
 
+      const exchange = exchangeResult.recordset[0] || null;
+
+      const marketExchange = exchange
+        ? {
+            date: formatDateOnly(exchange.ExchangeDate),
+
+            whitePrice:
+              exchange.WhitePrice === null ||
+              exchange.WhitePrice === undefined
+                ? null
+                : Number(exchange.WhitePrice),
+
+            baladiPrice:
+              exchange.BaladiPrice === null ||
+              exchange.BaladiPrice === undefined
+                ? null
+                : Number(exchange.BaladiPrice),
+          }
+        : null;
+
       return res.status(200).json({
         success: true,
         suppliers,
+        marketExchange,
       });
     } catch (error) {
       console.error("Get supplier factors data error:", error);
@@ -793,14 +887,12 @@ class SupplierFactorsController {
 
       if (
         latestPeriod &&
-        startDate <= new Date(latestPeriod.StartDate).toISOString().slice(0, 10)
+        startDate <= formatDateOnly(latestPeriod.StartDate)
       ) {
         await transaction.rollback();
-
         transaction = null;
 
         await deleteFromNextcloud(uploadedPath);
-
         uploadedPath = null;
 
         return res.status(400).json({
@@ -820,8 +912,6 @@ class SupplierFactorsController {
           `);
       }
 
-      /* إنشاء الفترة بدون AdditionalAmount القديم */
-
       const insertResult = await request.query(`
         INSERT INTO dbo.SupplierFactors (
           SupplierId,
@@ -840,73 +930,73 @@ class SupplierFactorsController {
 
       const periodId = insertResult.recordset[0].Id;
 
-      /* نسخ معاملات المنتجات والفروع من آخر فترة */
+      /* نسخ معاملات المنتجات وطريقة الحساب وتعديلات الفروع */
 
       if (latestPeriod) {
         await request.input("newPeriodId", sql.BigInt, periodId).query(`
-            INSERT INTO dbo.SupplierFactorProducts (
-              SupplierFactorId,
-              ProductId,
-              BaseFactor,
-              BaseAdditionalAmount,
-              HighestFactor,
-              ExchangeType,
-              CreatedAt
-            )
-            SELECT
-              @newPeriodId,
-              ProductId,
-              BaseFactor,
-              ISNULL(BaseAdditionalAmount, 0),
-              BaseFactor,
-              ExchangeType,
-              SYSDATETIME()
-            FROM dbo.SupplierFactorProducts
-            WHERE SupplierFactorId = @previousPeriodId;
+          INSERT INTO dbo.SupplierFactorProducts (
+            SupplierFactorId,
+            ProductId,
+            BaseFactor,
+            BaseAdditionalAmount,
+            HighestFactor,
+            ExchangeType,
+            CalculationMethod,
+            CreatedAt
+          )
+          SELECT
+            @newPeriodId,
+            ProductId,
+            BaseFactor,
+            ISNULL(BaseAdditionalAmount, 0),
+            BaseFactor,
+            ExchangeType,
+            ISNULL(CalculationMethod, 'AMOUNT_THEN_FACTOR'),
+            SYSDATETIME()
+          FROM dbo.SupplierFactorProducts
+          WHERE SupplierFactorId = @previousPeriodId;
 
-            INSERT INTO dbo.SupplierFactorBranchOverrides (
-              SupplierFactorProductId,
-              BranchId,
-              Factor,
-              AdditionalAmount,
-              CreatedAt
-            )
-            SELECT
-              newSfp.Id,
-              oldOverride.BranchId,
-              oldOverride.Factor,
-              ISNULL(oldOverride.AdditionalAmount, 0),
-              SYSDATETIME()
-            FROM dbo.SupplierFactorBranchOverrides oldOverride
-            INNER JOIN dbo.SupplierFactorProducts oldSfp
-              ON oldSfp.Id = oldOverride.SupplierFactorProductId
-            INNER JOIN dbo.SupplierFactorProducts newSfp
-              ON newSfp.SupplierFactorId = @newPeriodId
-             AND newSfp.ProductId = oldSfp.ProductId
-            WHERE oldSfp.SupplierFactorId = @previousPeriodId;
-          `);
+          INSERT INTO dbo.SupplierFactorBranchOverrides (
+            SupplierFactorProductId,
+            BranchId,
+            Factor,
+            AdditionalAmount,
+            CreatedAt
+          )
+          SELECT
+            newSfp.Id,
+            oldOverride.BranchId,
+            oldOverride.Factor,
+            ISNULL(oldOverride.AdditionalAmount, 0),
+            SYSDATETIME()
+          FROM dbo.SupplierFactorBranchOverrides oldOverride
+          INNER JOIN dbo.SupplierFactorProducts oldSfp
+            ON oldSfp.Id = oldOverride.SupplierFactorProductId
+          INNER JOIN dbo.SupplierFactorProducts newSfp
+            ON newSfp.SupplierFactorId = @newPeriodId
+           AND newSfp.ProductId = oldSfp.ProductId
+          WHERE oldSfp.SupplierFactorId = @previousPeriodId;
+        `);
       }
 
-      /* حفظ المرفق */
-
       await request.input("attachmentPeriodId", sql.BigInt, periodId).query(`
-          INSERT INTO dbo.SupplierFactorAttachments (
-            SupplierFactorId,
-            OriginalName,
-            StoredName,
-            MimeType,
-            FileSize,
-            WebDavPath
-          )
-          VALUES (
-            @attachmentPeriodId,
-            @originalName,
-            @storedName,
-            @mimeType,
-            @fileSize,
-            @webDavPath
-          );
-        `);
+        INSERT INTO dbo.SupplierFactorAttachments (
+          SupplierFactorId,
+          OriginalName,
+          StoredName,
+          MimeType,
+          FileSize,
+          WebDavPath
+        )
+        VALUES (
+          @attachmentPeriodId,
+          @originalName,
+          @storedName,
+          @mimeType,
+          @fileSize,
+          @webDavPath
+        );
+      `);
 
       await transaction.commit();
 
@@ -989,7 +1079,6 @@ class SupplierFactorsController {
 
       for (const product of products) {
         const productId = Number(product.productId);
-
         const factor = normalizeFactor(product.factor);
 
         const additionalAmount = normalizeAdditionalAmount(
@@ -998,12 +1087,17 @@ class SupplierFactorsController {
 
         const type = String(product.type || "").toUpperCase();
 
+        const calculationMethod = normalizeCalculationMethod(
+          product.calculationMethod,
+        );
+
         if (
           !Number.isInteger(productId) ||
           productId <= 0 ||
           factor === null ||
           additionalAmount === null ||
-          !["WHITE", "BALADI"].includes(type)
+          !["WHITE", "BALADI"].includes(type) ||
+          !isValidCalculationMethod(calculationMethod)
         ) {
           return res.status(400).json({
             success: false,
@@ -1016,6 +1110,7 @@ class SupplierFactorsController {
           factor,
           additionalAmount,
           type,
+          calculationMethod,
         });
       }
 
@@ -1039,7 +1134,6 @@ class SupplierFactorsController {
 
       if (!periodResult.recordset.length) {
         await transaction.rollback();
-
         transaction = null;
 
         return res.status(404).json({
@@ -1063,7 +1157,12 @@ class SupplierFactorsController {
             sql.Decimal(18, 4),
             product.additionalAmount,
           )
-          .input("type", sql.VarChar(10), product.type);
+          .input("type", sql.VarChar(10), product.type)
+          .input(
+            "calculationMethod",
+            sql.VarChar(30),
+            product.calculationMethod,
+          );
 
         const linkResult = await productRequest.query(`
           SELECT TOP (1)
@@ -1096,6 +1195,7 @@ class SupplierFactorsController {
               BaseFactor = @factor,
               BaseAdditionalAmount = @additionalAmount,
               ExchangeType = @type,
+              CalculationMethod = @calculationMethod,
               UpdatedAt = SYSDATETIME()
             WHERE SupplierFactorId = @periodId
               AND ProductId = @productId;
@@ -1109,6 +1209,7 @@ class SupplierFactorsController {
               BaseAdditionalAmount,
               HighestFactor,
               ExchangeType,
+              CalculationMethod,
               CreatedAt
             )
             VALUES (
@@ -1118,6 +1219,7 @@ class SupplierFactorsController {
               @additionalAmount,
               @factor,
               @type,
+              @calculationMethod,
               SYSDATETIME()
             );
           END;
@@ -1131,7 +1233,6 @@ class SupplierFactorsController {
       }
 
       await transaction.commit();
-
       transaction = null;
 
       const recalculation = await runRecalculationAfterSave();
@@ -1139,7 +1240,10 @@ class SupplierFactorsController {
       return res.status(200).json({
         success: true,
 
-        message: getSaveMessage("تم حفظ معاملات المنتجات بنجاح", recalculation),
+        message: getSaveMessage(
+          "تم حفظ معاملات المنتجات بنجاح",
+          recalculation,
+        ),
 
         ...recalculation,
       });
@@ -1160,7 +1264,7 @@ class SupplierFactorsController {
   }
 
   /* ---------------------------------------------------------------------- */
-  /* Update Base Product Factor / Additional Amount                         */
+  /* Update Base Product Factor / Amount / Calculation Method                */
   /* ---------------------------------------------------------------------- */
 
   static async updateProductFactor(req, res) {
@@ -1178,12 +1282,17 @@ class SupplierFactorsController {
         "additionalAmount",
       );
 
+      const hasCalculationMethod = Object.prototype.hasOwnProperty.call(
+        req.body,
+        "calculationMethod",
+      );
+
       if (
         !Number.isInteger(periodId) ||
         periodId <= 0 ||
         !Number.isInteger(productId) ||
         productId <= 0 ||
-        (!hasFactor && !hasAdditionalAmount)
+        (!hasFactor && !hasAdditionalAmount && !hasCalculationMethod)
       ) {
         return res.status(400).json({
           success: false,
@@ -1191,24 +1300,31 @@ class SupplierFactorsController {
         });
       }
 
-      const factor = hasFactor ? normalizeFactor(req.body.factor) : undefined;
+      const factor = hasFactor
+        ? normalizeFactor(req.body.factor)
+        : undefined;
 
       const additionalAmount = hasAdditionalAmount
         ? normalizeAdditionalAmount(req.body.additionalAmount)
         : undefined;
 
+      const calculationMethod = hasCalculationMethod
+        ? req.body.calculationMethod
+        : undefined;
+
       if (
         (hasFactor && factor === null) ||
-        (hasAdditionalAmount && additionalAmount === null)
+        (hasAdditionalAmount && additionalAmount === null) ||
+        (hasCalculationMethod &&
+          !isValidCalculationMethod(calculationMethod))
       ) {
         return res.status(400).json({
           success: false,
-          message: "المعامل أو المبلغ الإضافي غير صحيح",
+          message: "المعامل أو المبلغ الإضافي أو طريقة الحساب غير صحيحة",
         });
       }
 
       const pool = await retailPoolPromise;
-
       const request = pool.request();
 
       request
@@ -1220,27 +1336,56 @@ class SupplierFactorsController {
       if (hasFactor) {
         request.input("factor", sql.Decimal(18, 6), factor);
 
-        sets.push("BaseFactor = @factor");
+        sets.push(`
+          BaseFactor = @factor,
+          HighestFactor = CASE
+            WHEN ISNULL(branchFactors.MaxFactor, @factor) > @factor
+              THEN branchFactors.MaxFactor
+            ELSE @factor
+          END
+        `);
       }
 
       if (hasAdditionalAmount) {
-        request.input("additionalAmount", sql.Decimal(18, 4), additionalAmount);
+        request.input(
+          "additionalAmount",
+          sql.Decimal(18, 4),
+          additionalAmount,
+        );
 
         sets.push("BaseAdditionalAmount = @additionalAmount");
       }
 
+      if (hasCalculationMethod) {
+        request.input(
+          "calculationMethod",
+          sql.VarChar(30),
+          calculationMethod,
+        );
+
+        sets.push("CalculationMethod = @calculationMethod");
+      }
+
       const result = await request.query(`
-        UPDATE dbo.SupplierFactorProducts
+        UPDATE sfp
         SET
           ${sets.join(", ")},
           UpdatedAt = SYSDATETIME()
-        WHERE SupplierFactorId = @periodId
-          AND ProductId = @productId;
+        FROM dbo.SupplierFactorProducts AS sfp
+        OUTER APPLY (
+          SELECT
+            MAX(sfb.Factor) AS MaxFactor
+          FROM dbo.SupplierFactorBranchOverrides AS sfb
+          WHERE sfb.SupplierFactorProductId = sfp.Id
+        ) AS branchFactors
+        WHERE sfp.SupplierFactorId = @periodId
+          AND sfp.ProductId = @productId;
 
         SELECT @@ROWCOUNT AS UpdatedCount;
       `);
 
-      const updatedCount = result.recordsets?.[0]?.[0]?.UpdatedCount ?? 0;
+      const updatedCount =
+        result.recordsets?.[0]?.[0]?.UpdatedCount ?? 0;
 
       if (!updatedCount) {
         return res.status(404).json({
@@ -1249,25 +1394,40 @@ class SupplierFactorsController {
         });
       }
 
-      if (hasFactor) {
-        await recalculateHighestFactor(pool.request(), periodId, productId);
-      }
-
       const recalculation = await runRecalculationAfterSave();
 
       return res.status(200).json({
         success: true,
 
-        message: getSaveMessage("تم تعديل بيانات المنتج بنجاح", recalculation),
+        message: getSaveMessage(
+          "تم تعديل بيانات المنتج بنجاح",
+          recalculation,
+        ),
 
         ...recalculation,
       });
     } catch (error) {
-      console.error("Update supplier product factor error:", error);
+      console.error("Update supplier product factor error:", {
+        message: error.message,
+        number: error.number,
+        state: error.state,
+        class: error.class,
+        lineNumber: error.lineNumber,
+        procedure: error.procName,
+        periodId: req.params.periodId,
+        productId: req.params.productId,
+        body: {
+          factor: req.body.factor,
+          additionalAmount: req.body.additionalAmount,
+          calculationMethod: req.body.calculationMethod,
+        },
+      });
 
       return res.status(500).json({
         success: false,
         message: "حدث خطأ أثناء تعديل بيانات المنتج",
+        error: error.message,
+        sqlErrorNumber: error.number,
       });
     }
   }
@@ -1380,8 +1540,6 @@ class SupplierFactorsController {
 
       const current = currentResult.recordset[0] || null;
 
-      // الحقل غير المرسل يحتفظ بقيمته الحالية، أو يعود إلى قيمة الأساس.
-
       const finalFactor = hasFactor
         ? requestedFactor
         : Number(current?.Factor ?? factorProduct.BaseFactor);
@@ -1410,7 +1568,11 @@ class SupplierFactorsController {
         .input("supplierFactorProductId", sql.BigInt, factorProduct.Id)
         .input("branchId", sql.Int, branchId)
         .input("factor", sql.Decimal(18, 6), finalFactor)
-        .input("additionalAmount", sql.Decimal(18, 4), finalAdditionalAmount);
+        .input(
+          "additionalAmount",
+          sql.Decimal(18, 4),
+          finalAdditionalAmount,
+        );
 
       if (isDefault) {
         await saveRequest.query(`
@@ -1455,14 +1617,21 @@ class SupplierFactorsController {
         `);
       }
 
-      await recalculateHighestFactor(pool.request(), periodId, productId);
+      await recalculateHighestFactor(
+        pool.request(),
+        periodId,
+        productId,
+      );
 
       const recalculation = await runRecalculationAfterSave();
 
       return res.status(200).json({
         success: true,
 
-        message: getSaveMessage("تم حفظ تعديلات الفرع بنجاح", recalculation),
+        message: getSaveMessage(
+          "تم حفظ تعديلات الفرع بنجاح",
+          recalculation,
+        ),
 
         ...recalculation,
 
@@ -1522,7 +1691,11 @@ class SupplierFactorsController {
             AND sfb.BranchId = @branchId;
         `);
 
-      await recalculateHighestFactor(pool.request(), periodId, productId);
+      await recalculateHighestFactor(
+        pool.request(),
+        periodId,
+        productId,
+      );
 
       const recalculation = await runRecalculationAfterSave();
 
@@ -1563,7 +1736,6 @@ class SupplierFactorsController {
       }
 
       const pool = await retailPoolPromise;
-
       const request = pool.request();
 
       request
@@ -1587,21 +1759,12 @@ class SupplierFactorsController {
             ELSE de.WhitePrice
           END AS MarketPrice,
 
-          N'سعر البورصة العام' AS PriceSource,
+          selected.PriceSource,
+          selected.Factor AS HighestFactor,
+          selected.AdditionalAmount AS HighestAdditionalAmount,
+          selected.CostPrice,
 
-          factors.HighestFactor,
-          amounts.HighestAdditionalAmount,
-
-          CAST(
-            (
-              CASE
-                WHEN sfp.ExchangeType = 'BALADI'
-                  THEN de.BaladiPrice
-                ELSE de.WhitePrice
-              END + amounts.HighestAdditionalAmount
-            ) * factors.HighestFactor
-            AS DECIMAL(18, 4)
-          ) AS CostPrice
+          sfp.CalculationMethod
 
         FROM dbo.DailyExchanges de
 
@@ -1623,40 +1786,71 @@ class SupplierFactorsController {
          AND cps.SupplierId = sf.SupplierId
          AND cps.IsActive = 1
 
-        OUTER APPLY (
-          SELECT
-            MAX(sfb.Factor) AS MaxBranchFactor
-          FROM dbo.SupplierFactorBranchOverrides sfb
-          WHERE sfb.SupplierFactorProductId = sfp.Id
-        ) branchFactors
-
         CROSS APPLY (
           SELECT
             CASE
+              WHEN sfp.ExchangeType = 'BALADI'
+                THEN de.BaladiPrice
+              ELSE de.WhitePrice
+            END AS ExchangePrice
+        ) market
+
+        CROSS APPLY (
+          SELECT TOP (1)
+            candidates.PriceSource,
+            candidates.Factor,
+            candidates.AdditionalAmount,
+
+            CAST(
+              CASE
+                WHEN ISNULL(
+                  sfp.CalculationMethod,
+                  'AMOUNT_THEN_FACTOR'
+                ) = 'FACTOR_THEN_AMOUNT'
+                  THEN
+                    market.ExchangePrice * candidates.Factor
+                    + candidates.AdditionalAmount
+                ELSE
+                    (
+                      market.ExchangePrice
+                      + candidates.AdditionalAmount
+                    ) * candidates.Factor
+              END
+              AS DECIMAL(18, 4)
+            ) AS CostPrice
+
+          FROM (
+            SELECT
+              N'سعر البورصة العام' AS PriceSource,
+              sfp.BaseFactor AS Factor,
+              ISNULL(sfp.BaseAdditionalAmount, 0) AS AdditionalAmount
+
+            UNION ALL
+
+            SELECT
+              CONCAT(N'فرع رقم ', sfb.BranchId) AS PriceSource,
+              sfb.Factor,
+              ISNULL(sfb.AdditionalAmount, 0)
+            FROM dbo.SupplierFactorBranchOverrides sfb
+            WHERE sfb.SupplierFactorProductId = sfp.Id
+          ) candidates
+
+          ORDER BY
+            CASE
               WHEN ISNULL(
-                branchFactors.MaxBranchFactor,
-                sfp.BaseFactor
-              ) > sfp.BaseFactor
-                THEN branchFactors.MaxBranchFactor
-              ELSE sfp.BaseFactor
-            END AS HighestFactor
-        ) factors
-
-CROSS APPLY (
-  SELECT
-    MAX(AdditionalAmount) AS HighestAdditionalAmount
-  FROM (
-    SELECT
-      ISNULL(sfp.BaseAdditionalAmount, 0) AS AdditionalAmount
-
-    UNION ALL
-
-    SELECT
-      ISNULL(sfb.AdditionalAmount, 0)
-    FROM dbo.SupplierFactorBranchOverrides sfb
-    WHERE sfb.SupplierFactorProductId = sfp.Id
-  ) AS AllAmounts
-) amounts
+                sfp.CalculationMethod,
+                'AMOUNT_THEN_FACTOR'
+              ) = 'FACTOR_THEN_AMOUNT'
+                THEN
+                  market.ExchangePrice * candidates.Factor
+                  + candidates.AdditionalAmount
+              ELSE
+                  (
+                    market.ExchangePrice
+                    + candidates.AdditionalAmount
+                  ) * candidates.Factor
+            END DESC
+        ) selected
 
         WHERE de.ExchangeDate = @date
           AND (
@@ -1690,7 +1884,8 @@ CROSS APPLY (
       const rows = result.recordset.map((row) => ({
         supplierId: row.SupplierId,
 
-        supplierName: supplierNames.get(normalizeId(row.SupplierId)) || "",
+        supplierName:
+          supplierNames.get(normalizeId(row.SupplierId)) || "",
 
         productId: row.ProductId,
         itemean: normalizeId(row.Itemean),
@@ -1701,12 +1896,22 @@ CROSS APPLY (
         type: String(row.ExchangeType).toLowerCase(),
 
         exchangeDate: row.ExchangeDate,
-        marketPrice: Number(row.MarketPrice),
+        marketPrice:
+          row.MarketPrice === null || row.MarketPrice === undefined
+            ? null
+            : Number(row.MarketPrice),
+
         priceSource: row.PriceSource,
 
         highestFactor: Number(row.HighestFactor),
 
-        additionalAmount: Number(row.HighestAdditionalAmount ?? 0),
+        additionalAmount: Number(
+          row.HighestAdditionalAmount ?? 0,
+        ),
+
+        calculationMethod: normalizeCalculationMethod(
+          row.CalculationMethod,
+        ),
 
         cost: Number(row.CostPrice),
       }));
@@ -1764,10 +1969,13 @@ CROSS APPLY (
         });
       }
 
-      const response = await fetch(getWebDavUrl(attachment.WebDavPath), {
-        method: "GET",
-        headers: getNextcloudHeaders(),
-      });
+      const response = await fetch(
+        getWebDavUrl(attachment.WebDavPath),
+        {
+          method: "GET",
+          headers: getNextcloudHeaders(),
+        },
+      );
 
       if (!response.ok) {
         return res.status(502).json({
@@ -1777,7 +1985,6 @@ CROSS APPLY (
       }
 
       const buffer = Buffer.from(await response.arrayBuffer());
-
       const safeName = encodeURIComponent(attachment.OriginalName);
 
       res.setHeader(
