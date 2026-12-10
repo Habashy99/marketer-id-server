@@ -1,3 +1,4 @@
+
 import XlsxPopulate from "xlsx-populate";
 import { randomUUID } from "node:crypto";
 
@@ -38,7 +39,7 @@ const NAME_HEADERS = [
 const DECISION_HEADER = "قرار التعيين";
 const REASON_HEADER = "سبب القرار";
 
-const NO_OBJECTION_VALUE = "لامانع";
+const BLOCKED_STATUS = "بلوك";
 
 /* -------------------------------------------------------------------------- */
 /* General Helpers                                                            */
@@ -59,6 +60,12 @@ function normalizeSheetName(value) {
     .replace(/[أإآ]/g, "ا");
 }
 
+/**
+ * توحيد الرقم القومي:
+ * - تحويل الأرقام العربية والفارسية إلى أرقام إنجليزية.
+ * - إزالة المسافات.
+ * - استعادة الأصفار في بداية الرقم عند الحاجة إذا كان تنسيق Excel يوضح ذلك.
+ */
 function normalizeNationalId(value, numberFormat = "") {
   if (
     value === null ||
@@ -104,13 +111,15 @@ function normalizeNationalId(value, numberFormat = "") {
 }
 
 /**
- * توحيد قيمة الموقف الأمني للواقعة.
+ * توحيد الحالة الأمنية.
  *
- * القيم المقبولة:
- * لامانع
- * لا مانع
+ * أمثلة:
+ * "بلوك"            => "بلوك"
+ * "سليم"            => "سليم"
+ * "تحت المراجعة"    => "تحتالمراجعة"
+ * "غير محدد"        => "غيرمحدد"
  *
- * مع تجاهل المسافات والتشكيل واختلاف كتابة الألف.
+ * يتم تجاهل المسافات والتشكيل واختلاف كتابة الألف.
  */
 function normalizeSecurityValue(value) {
   return String(value ?? "")
@@ -122,34 +131,92 @@ function normalizeSecurityValue(value) {
     .replace(/\s+/g, "");
 }
 
-function isNoObjection(value) {
-  return normalizeSecurityValue(value) === NO_OBJECTION_VALUE;
+/**
+ * الحالة الوحيدة التي تؤدي إلى رفض التعيين هي "بلوك".
+ */
+function isBlockedPerson(person) {
+  return (
+    normalizeSecurityValue(person?.security_situation) ===
+    normalizeSecurityValue(BLOCKED_STATUS)
+  );
 }
 
 /**
- * تحديد ما إذا كانت كل الوقائع المسجلة للشخص لا مانع منها.
+ * تقييم مجموعة الأشخاص المرتبطين برقم قومي واحد.
  *
- * لا نعتبر الشخص سليمًا إذا لم تكن لديه أي وقائع مسجلة؛
- * لأن عدم وجود وقائع لا يثبت أن موقفه الأمني سليم.
+ * القاعدة:
+ * - الرقم غير موجود: مقبول.
+ * - وجود شخص واحد على الأقل بحالة بلوك: مرفوض.
+ * - جميع الحالات الأخرى: مقبول.
+ *
+ * الوقائع لا تدخل في حساب قرار التعيين.
  */
-function evaluateSecurityIncidents(incidents = []) {
-  const safeIncidents = Array.isArray(incidents) ? incidents : [];
+function evaluateSecurityPersons(persons = []) {
+  const safePersons = Array.isArray(persons) ? persons : [];
 
-  const incidentCount = safeIncidents.length;
+  if (safePersons.length === 0) {
+    return {
+      exists: false,
+      noObjection: true,
+      decision: "مقبول",
+      reason: "الرقم القومي غير موجود في ملفات إدارة الأمن.",
+      personsCount: 0,
+      blockedPersonsCount: 0,
+    };
+  }
 
-  const noObjection =
-    incidentCount > 0 &&
-    safeIncidents.every((incident) => isNoObjection(incident?.stolen_goods));
+  const blockedPersons = safePersons.filter(isBlockedPerson);
+
+  const hasBlockedPerson = blockedPersons.length > 0;
 
   return {
-    noObjection,
-    incidentCount,
-    decision: noObjection ? "مقبول" : "مرفوض",
-    reason: noObjection
-      ? "جميع الوقائع المسجلة تفيد بأنه لا مانع من التعيين."
-      : incidentCount === 0
-        ? "يوجد سجل أمني ولكن لا توجد وقائع مسجلة يمكن من خلالها تأكيد عدم الممانعة."
-        : "يوجد سجل أمني به واقعة واحدة على الأقل لا تفيد بعدم الممانعة.",
+    exists: true,
+    noObjection: !hasBlockedPerson,
+    decision: hasBlockedPerson ? "مرفوض" : "مقبول",
+    reason: hasBlockedPerson
+      ? "يوجد شخص مرتبط بالرقم القومي مسجل بحالة بلوك."
+      : "لا يوجد شخص مرتبط بالرقم القومي مسجل بحالة بلوك.",
+    personsCount: safePersons.length,
+    blockedPersonsCount: blockedPersons.length,
+  };
+}
+
+/**
+ * تحديد تصنيف الحالة للعرض في الواجهة.
+ *
+ * هذا التصنيف للعرض فقط، ولا يغيّر قاعدة قرار التعيين.
+ */
+function getSecurityStatusDetails(value) {
+  const status = normalizeSecurityValue(value);
+
+  if (status === "بلوك") {
+    return {
+      securityStatus: "blocked",
+      securityStatusLabel: "بلوك",
+      securityStatusColor: "red",
+    };
+  }
+
+  if (status === "سليم") {
+    return {
+      securityStatus: "safe",
+      securityStatusLabel: "سليم",
+      securityStatusColor: "green",
+    };
+  }
+
+  if (status === "تحتالمراجعة") {
+    return {
+      securityStatus: "review",
+      securityStatusLabel: "تحت المراجعة",
+      securityStatusColor: "orange",
+    };
+  }
+
+  return {
+    securityStatus: "unknown",
+    securityStatusLabel: value ? String(value).trim() : "غير محدد",
+    securityStatusColor: "gray",
   };
 }
 
@@ -210,7 +277,9 @@ function cleanupExpiredFiles() {
 function findColumn(headerRow, acceptedHeaders) {
   const accepted = new Set(acceptedHeaders.map(normalizeHeader));
 
-  return headerRow.findIndex((header) => accepted.has(normalizeHeader(header)));
+  return headerRow.findIndex((header) =>
+    accepted.has(normalizeHeader(header)),
+  );
 }
 
 function getColumnValue(value) {
@@ -274,8 +343,12 @@ function findActualLastRow(
     return 1;
   }
 
-  const columnsToCheck = [nationalIdColumnIndex, nameColumnIndex].filter(
-    (column, index, array) => column >= 0 && array.indexOf(column) === index,
+  const columnsToCheck = [
+    nationalIdColumnIndex,
+    nameColumnIndex,
+  ].filter(
+    (column, index, array) =>
+      column >= 0 && array.indexOf(column) === index,
   );
 
   const columnValues = [];
@@ -306,24 +379,27 @@ function findActualLastRow(
 }
 
 /* -------------------------------------------------------------------------- */
-/* Find Security National IDs and Evaluate Their Incidents                    */
+/* Find Security National IDs                                                 */
 /* -------------------------------------------------------------------------- */
 
 /**
+ * البحث عن جميع الأشخاص المرتبطين بالأرقام القومية.
+ *
+ * لا نحتاج إلى JOIN مع security_incidents هنا؛
+ * لأن الوقائع لا تؤثر على قرار التعيين وفق القواعد المعتمدة.
+ *
  * النتيجة:
  *
  * Map {
  *   "30408011805098" => {
- *      exists: true,
- *      noObjection: true/false,
- *      incidentCount: 1,
- *      decision: "مقبول"/"مرفوض",
- *      reason: "..."
+ *     exists: true,
+ *     noObjection: false,
+ *     decision: "مرفوض",
+ *     reason: "...",
+ *     personsCount: 2,
+ *     blockedPersonsCount: 1
  *   }
  * }
- *
- * يتم فحص جميع الأشخاص المرتبطين بالرقم القومي
- * وجميع الوقائع الخاصة بهم.
  */
 async function findSecurityNationalIds(nationalIds) {
   const securityStatuses = new Map();
@@ -344,7 +420,11 @@ async function findSecurityNationalIds(nationalIds) {
 
   const CHUNK_SIZE = 1000;
 
-  for (let index = 0; index < uniqueIds.length; index += CHUNK_SIZE) {
+  for (
+    let index = 0;
+    index < uniqueIds.length;
+    index += CHUNK_SIZE
+  ) {
     const chunk = uniqueIds.slice(index, index + CHUNK_SIZE);
 
     const request = pool.request();
@@ -359,65 +439,43 @@ async function findSecurityNationalIds(nationalIds) {
     const result = await request.query(`
       SELECT
         p.national_id_number,
-        i.id AS incident_id,
-        i.stolen_goods
+        p.security_situation
       FROM dbo.security_persons p
-      LEFT JOIN dbo.security_incidents i
-        ON i.security_person_id = p.id
-      WHERE p.national_id_number IN (${placeholders})
+      WHERE LTRIM(RTRIM(p.national_id_number)) IN (${placeholders})
         AND ISNULL(p.is_deleted, 0) = 0
       ORDER BY
         p.national_id_number,
-        i.incident_date DESC,
-        i.id DESC;
+        p.id;
     `);
 
+    // تجميع جميع الأشخاص لكل رقم قومي.
+    const personsByNationalId = new Map();
+
     for (const record of result.recordset || []) {
-      const nationalId = normalizeNationalId(record.national_id_number);
+      const nationalId = normalizeNationalId(
+        record.national_id_number,
+      );
 
       if (!/^\d{14}$/.test(nationalId)) {
         continue;
       }
 
-      if (!securityStatuses.has(nationalId)) {
-        securityStatuses.set(nationalId, {
-          exists: true,
-          incidentCount: 0,
-          allIncidentsNoObjection: true,
-        });
+      if (!personsByNationalId.has(nationalId)) {
+        personsByNationalId.set(nationalId, []);
       }
 
-      const status = securityStatuses.get(nationalId);
-
-      // LEFT JOIN قد يرجع الشخص بدون أي واقعة.
-      if (record.incident_id === null || record.incident_id === undefined) {
-        continue;
-      }
-
-      status.incidentCount++;
-
-      if (!isNoObjection(record.stolen_goods)) {
-        status.allIncidentsNoObjection = false;
-      }
+      personsByNationalId.get(nationalId).push({
+        security_situation: record.security_situation,
+      });
     }
-  }
 
-  // تحويل البيانات إلى قرار نهائي لكل رقم قومي.
-  for (const [nationalId, status] of securityStatuses.entries()) {
-    const noObjection =
-      status.incidentCount > 0 && status.allIncidentsNoObjection === true;
-
-    securityStatuses.set(nationalId, {
-      exists: true,
-      noObjection,
-      incidentCount: status.incidentCount,
-      decision: noObjection ? "مقبول" : "مرفوض",
-      reason: noObjection
-        ? "جميع الوقائع المسجلة تفيد بأنه لا مانع من التعيين."
-        : status.incidentCount === 0
-          ? "يوجد سجل أمني ولكن لا توجد وقائع مسجلة لتأكيد عدم الممانعة."
-          : "يوجد سجل أمني به واقعة واحدة على الأقل لا تفيد بعدم الممانعة.",
-    });
+    // تقييم كل رقم قومي مرة واحدة.
+    for (const [nationalId, persons] of personsByNationalId) {
+      securityStatuses.set(
+        nationalId,
+        evaluateSecurityPersons(persons),
+      );
+    }
   }
 
   return securityStatuses;
@@ -448,10 +506,13 @@ async function processRecuritmentWorkbook(fileBuffer) {
     throw new Error("الملف لا يحتوي على بيانات للمتقدمين.");
   }
 
-  // قراءة العناوين
+  // قراءة العناوين.
   const headerRow = sheet.range(1, 1, 1, lastColumn).value()[0] || [];
 
-  const nationalIdColumnIndex = findColumn(headerRow, NATIONAL_ID_HEADERS);
+  const nationalIdColumnIndex = findColumn(
+    headerRow,
+    NATIONAL_ID_HEADERS,
+  );
 
   if (nationalIdColumnIndex === -1) {
     throw new Error(
@@ -465,12 +526,16 @@ async function processRecuritmentWorkbook(fileBuffer) {
     throw new Error("لم يتم العثور على عمود الاسم. تأكد من عنوان العمود.");
   }
 
-  // البحث عن أعمدة القرار وسبب القرار
-  let decisionColumnIndex = findColumn(headerRow, [DECISION_HEADER]);
+  // البحث عن أعمدة القرار وسبب القرار.
+  let decisionColumnIndex = findColumn(headerRow, [
+    DECISION_HEADER,
+  ]);
 
-  let reasonColumnIndex = findColumn(headerRow, [REASON_HEADER]);
+  let reasonColumnIndex = findColumn(headerRow, [
+    REASON_HEADER,
+  ]);
 
-  // إضافة الأعمدة الناقصة فقط
+  // إضافة الأعمدة الناقصة فقط.
   if (decisionColumnIndex === -1) {
     decisionColumnIndex = lastColumn;
 
@@ -489,7 +554,7 @@ async function processRecuritmentWorkbook(fileBuffer) {
 
   console.log("[Recruitment] Maximum formatted row:", maximumRow);
 
-  // تحديد آخر صف فعلي
+  // تحديد آخر صف فعلي.
   const lastRow = findActualLastRow(
     sheet,
     maximumRow,
@@ -503,14 +568,14 @@ async function processRecuritmentWorkbook(fileBuffer) {
 
   console.log("[Recruitment] Actual last applicant row:", lastRow);
 
-  // قراءة البيانات
+  // قراءة البيانات.
   const data = sheet.range(1, 1, lastRow, lastColumn).value();
 
   const applicantsToCheck = [];
 
   let skipped = 0;
 
-  // تجهيز المتقدمين وتخطي الصفوف التي تم فحصها سابقًا
+  // تجهيز المتقدمين وتخطي الصفوف التي تم فحصها سابقًا.
   for (let index = 1; index < data.length; index++) {
     const row = data[index] || [];
 
@@ -528,14 +593,24 @@ async function processRecuritmentWorkbook(fileBuffer) {
       .cell(rowNumber, nationalIdColumnIndex + 1)
       .style("numberFormat");
 
-    const nationalId = normalizeNationalId(rawNationalId, numberFormat);
+    const nationalId = normalizeNationalId(
+      rawNationalId,
+      numberFormat,
+    );
 
-    const existingDecision = serializeCellValue(row[decisionColumnIndex]);
+    const existingDecision = serializeCellValue(
+      row[decisionColumnIndex],
+    );
 
-    const existingReason = serializeCellValue(row[reasonColumnIndex]);
+    const existingReason = serializeCellValue(
+      row[reasonColumnIndex],
+    );
 
-    // إذا كان القرار والسبب موجودين لا نعيد الفحص
-    if (!isEmptyCell(existingDecision) && !isEmptyCell(existingReason)) {
+    // إذا كان القرار والسبب موجودين لا نعيد الفحص.
+    if (
+      !isEmptyCell(existingDecision) &&
+      !isEmptyCell(existingReason)
+    ) {
       skipped++;
       continue;
     }
@@ -548,12 +623,10 @@ async function processRecuritmentWorkbook(fileBuffer) {
   }
 
   console.log("[Recruitment] Total rows:", data.length - 1);
-
   console.log("[Recruitment] Already checked:", skipped);
-
   console.log("[Recruitment] New applicants:", applicantsToCheck.length);
 
-  // فحص الأرقام القومية للمتقدمين الجدد فقط
+  // فحص الأرقام القومية الصحيحة للمتقدمين الجدد فقط.
   const uniqueNationalIds = [
     ...new Set(
       applicantsToCheck
@@ -562,7 +635,9 @@ async function processRecuritmentWorkbook(fileBuffer) {
     ),
   ];
 
-  const securityStatuses = await findSecurityNationalIds(uniqueNationalIds);
+  const securityStatuses = await findSecurityNationalIds(
+    uniqueNationalIds,
+  );
 
   const summary = {
     total: applicantsToCheck.length,
@@ -574,7 +649,7 @@ async function processRecuritmentWorkbook(fileBuffer) {
 
   const results = [];
 
-  // معالجة الصفوف الجديدة فقط
+  // معالجة الصفوف الجديدة فقط.
   for (const applicant of applicantsToCheck) {
     let decision;
     let reason;
@@ -586,7 +661,9 @@ async function processRecuritmentWorkbook(fileBuffer) {
 
       summary.invalid++;
     } else {
-      const securityStatus = securityStatuses.get(applicant.nationalId);
+      const securityStatus = securityStatuses.get(
+        applicant.nationalId,
+      );
 
       if (!securityStatus) {
         // الرقم القومي غير موجود في سجلات الأمن.
@@ -596,15 +673,15 @@ async function processRecuritmentWorkbook(fileBuffer) {
 
         summary.accepted++;
       } else if (securityStatus.noObjection) {
-        // الرقم موجود ولكن كل الوقائع تفيد بعدم الممانعة.
+        // لا يوجد أي شخص مرتبط بالرقم القومي بحالة بلوك.
         decision = "مقبول";
 
         reason =
-          "الرقم القومي موجود في سجلات الأمن، ولكن جميع الوقائع المسجلة تفيد بأنه لا مانع من التعيين.";
+          "لا يوجد شخص مرتبط بالرقم القومي مسجل بحالة بلوك.";
 
         summary.accepted++;
       } else {
-        // توجد واقعة غير مصنفة على أنها لا مانع، أو لا توجد وقائع.
+        // يوجد شخص واحد على الأقل بحالة بلوك.
         decision = "مرفوض";
 
         reason = securityStatus.reason;
@@ -613,10 +690,14 @@ async function processRecuritmentWorkbook(fileBuffer) {
       }
     }
 
-    // تحديث خلايا الصف الجديد فقط
-    sheet.cell(applicant.rowNumber, decisionColumnIndex + 1).value(decision);
+    // تحديث خلايا الصف الجديد فقط.
+    sheet
+      .cell(applicant.rowNumber, decisionColumnIndex + 1)
+      .value(decision);
 
-    sheet.cell(applicant.rowNumber, reasonColumnIndex + 1).value(reason);
+    sheet
+      .cell(applicant.rowNumber, reasonColumnIndex + 1)
+      .value(reason);
 
     results.push({
       serialNumber: results.length + 1,
@@ -628,10 +709,13 @@ async function processRecuritmentWorkbook(fileBuffer) {
     });
   }
 
-  // إخراج الملف بعد الاحتفاظ بالنتائج القديمة وإضافة الجديدة
+  // إخراج الملف بعد الاحتفاظ بالنتائج القديمة وإضافة الجديدة.
   const outputBuffer = await workbook.outputAsync();
 
-  const durationSeconds = ((Date.now() - startTime) / 1000).toFixed(2);
+  const durationSeconds = (
+    (Date.now() - startTime) /
+    1000
+  ).toFixed(2);
 
   console.log("[Recruitment] Completed:", {
     totalRows: data.length - 1,
@@ -644,7 +728,13 @@ async function processRecuritmentWorkbook(fileBuffer) {
   });
 
   return {
-    columns: ["م", "الاسم", "الرقم القومي", DECISION_HEADER, REASON_HEADER],
+    columns: [
+      "م",
+      "الاسم",
+      "الرقم القومي",
+      DECISION_HEADER,
+      REASON_HEADER,
+    ],
     results,
     summary,
     outputBuffer,
@@ -691,7 +781,8 @@ export async function checkRecuritment(req, res) {
 
     return res.status(500).json({
       success: false,
-      message: error.message || "حدث خطأ أثناء فحص ملف المتقدمين.",
+      message:
+        error.message || "حدث خطأ أثناء فحص ملف المتقدمين.",
     });
   }
 }
@@ -765,10 +856,11 @@ export async function checkSecurityNationalId(req, res) {
 
     const pool = await retailPoolPromise;
 
-    // 1. بيانات الأشخاص
+    // 1. بيانات الأشخاص.
     const personsResult = await pool
       .request()
-      .input("nationalId", sql.NVarChar(14), nationalId).query(`
+      .input("nationalId", sql.NVarChar(14), nationalId)
+      .query(`
         SELECT
           id,
           name,
@@ -796,6 +888,7 @@ export async function checkSecurityNationalId(req, res) {
 
     const persons = personsResult.recordset || [];
 
+    // الرقم القومي غير موجود في سجلات الأمن.
     if (persons.length === 0) {
       return res.status(200).json({
         success: true,
@@ -810,13 +903,19 @@ export async function checkSecurityNationalId(req, res) {
           incidents: 0,
           statusChanges: 0,
           permits: 0,
+          safePersons: 0,
+          blockedPersons: 0,
+          reviewPersons: 0,
+          unknownPersons: 0,
+          noObjection: true,
+          decision: "مقبول",
         },
       });
     }
 
     const personIds = persons.map((person) => person.id);
 
-    // تجهيز Parameters آمنة للأشخاص
+    // تجهيز Parameters آمنة للأشخاص.
     const createPersonIdRequest = () => {
       const request = pool.request();
 
@@ -827,10 +926,14 @@ export async function checkSecurityNationalId(req, res) {
         sql.Int,
       );
 
-      return { request, placeholders };
+      return {
+        request,
+        placeholders,
+      };
     };
 
-    // 2. الوقائع الأمنية
+    // 2. الوقائع الأمنية.
+    // يتم إرجاعها للعرض فقط، ولا تؤثر على قرار التعيين.
     const incidentsQuery = createPersonIdRequest();
 
     const incidentsResult = await incidentsQuery.request.query(`
@@ -847,7 +950,7 @@ export async function checkSecurityNationalId(req, res) {
       ORDER BY incident_date DESC, id DESC;
     `);
 
-    // 3. تاريخ تغييرات الحالة الأمنية
+    // 3. تاريخ تغييرات الحالة الأمنية.
     const historyQuery = createPersonIdRequest();
 
     const historyResult = await historyQuery.request.query(`
@@ -864,7 +967,7 @@ export async function checkSecurityNationalId(req, res) {
       ORDER BY changed_at DESC, id DESC;
     `);
 
-    // 4. التصاريح
+    // 4. التصاريح.
     const permitsQuery = createPersonIdRequest();
 
     const permitsResult = await permitsQuery.request.query(`
@@ -885,7 +988,7 @@ export async function checkSecurityNationalId(req, res) {
     const history = historyResult.recordset || [];
     const permits = permitsResult.recordset || [];
 
-    // تجميع البيانات تحت كل شخص مع تقييم وقائعه.
+    // تجميع البيانات تحت كل شخص.
     const records = persons.map((person) => {
       const personId = person.id;
 
@@ -893,50 +996,88 @@ export async function checkSecurityNationalId(req, res) {
         (item) => item.security_person_id === personId,
       );
 
-      const securityEvaluation = evaluateSecurityIncidents(personIncidents);
+      const personHistory = history.filter(
+        (item) => item.security_person_id === personId,
+      );
+
+      const personPermits = permits.filter(
+        (item) => item.security_person_id === personId,
+      );
+
+      const statusDetails = getSecurityStatusDetails(
+        person.security_situation,
+      );
+
+      const personBlocked = isBlockedPerson(person);
 
       return {
         ...person,
 
         incidents: personIncidents,
 
-        statusHistory: history.filter(
-          (item) => item.security_person_id === personId,
-        ),
+        statusHistory: personHistory,
 
-        permits: permits.filter((item) => item.security_person_id === personId),
+        permits: personPermits,
 
-        // نتيجة تقييم وقائع هذا الشخص فقط.
-        noObjection: securityEvaluation.noObjection,
-        securityDecision: securityEvaluation.decision,
-        securityReason: securityEvaluation.reason,
+        // بيانات الحالة الأمنية للعرض.
+        ...statusDetails,
+
+        // قرار الشخص: مرفوض فقط إذا كانت حالته بلوك.
+        noObjection: !personBlocked,
+        securityDecision: personBlocked ? "مرفوض" : "مقبول",
+
+        securityReason: personBlocked
+          ? "الشخص مسجل بحالة بلوك."
+          : "الشخص غير مسجل بحالة بلوك.",
       };
     });
 
-    // تقييم الرقم القومي بالكامل:
-    // يجب أن تكون هناك واقعة واحدة على الأقل،
-    // وكل الوقائع لجميع الأشخاص يجب أن تكون "لامانع".
-    const overallEvaluation = evaluateSecurityIncidents(incidents);
+    // تقييم الرقم القومي بالكامل.
+    // وجود أي شخص بحالة بلوك يجعل النتيجة العامة مرفوضة.
+    const overallEvaluation = evaluateSecurityPersons(persons);
 
-    const noObjection = overallEvaluation.noObjection;
+    const safePersons = records.filter(
+      (person) => person.securityStatus === "safe",
+    ).length;
+
+    const blockedPersons = records.filter(
+      (person) => person.securityStatus === "blocked",
+    ).length;
+
+    const reviewPersons = records.filter(
+      (person) => person.securityStatus === "review",
+    ).length;
+
+    const unknownPersons = records.filter(
+      (person) => person.securityStatus === "unknown",
+    ).length;
 
     return res.status(200).json({
       success: true,
       exists: true,
-      noObjection,
-      decision: noObjection ? "مقبول" : "مرفوض",
+
+      noObjection: overallEvaluation.noObjection,
+      decision: overallEvaluation.decision,
+
       nationalId,
-      message: noObjection
-        ? "الرقم القومي موجود في سجلات الأمن، ولكن جميع الوقائع المسجلة تفيد بأنه لا مانع من التعيين."
-        : overallEvaluation.reason,
+
+      message: overallEvaluation.reason,
+
       records,
+
       summary: {
         persons: persons.length,
         incidents: incidents.length,
         statusChanges: history.length,
         permits: permits.length,
-        noObjection,
-        decision: noObjection ? "مقبول" : "مرفوض",
+
+        safePersons,
+        blockedPersons,
+        reviewPersons,
+        unknownPersons,
+
+        noObjection: overallEvaluation.noObjection,
+        decision: overallEvaluation.decision,
       },
     });
   } catch (error) {
