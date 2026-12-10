@@ -1,12 +1,13 @@
-
 import { retailPoolPromise, sql } from "../config/db.js";
 import XlsxPopulate from "xlsx-populate";
 
 const MANUFACTURED_SUPPLIER_CODE = 1929;
 const MANUFACTURED_SUPPLIER_NAME = "جملة ماركت & مصنعات";
 
+// تصدير منتجات تصنيع الفراخ فقط.
+const MANUFACTURING_TYPE = "poultry";
+
 // تقريب التكلفة لأعلى جنيه صحيح.
-// 98.20 تصبح 99، و98 تصبح 98.
 const roundCostUp = (value) => {
   if (value === null || value === undefined) return null;
 
@@ -17,12 +18,32 @@ const roundCostUp = (value) => {
   return Math.ceil(number - 1e-10);
 };
 
+// تحويل تاريخ SQL إلى YYYY-MM-DD.
+const formatSqlDate = (value) => {
+  if (!value) return null;
+
+  if (typeof value === "string") {
+    const match = value.match(/^\d{4}-\d{2}-\d{2}/);
+    if (match) return match[0];
+  }
+
+  const date = new Date(value);
+
+  if (Number.isNaN(date.getTime())) return null;
+
+  return [
+    date.getUTCFullYear(),
+    String(date.getUTCMonth() + 1).padStart(2, "0"),
+    String(date.getUTCDate()).padStart(2, "0"),
+  ].join("-");
+};
+
 class DailyExchangeCostExportController {
   static async exportExcel(req, res) {
     try {
-      const exchangeDate = String(req.query.date || "").trim();
+      const requestedDate = String(req.query.date || "").trim();
 
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(exchangeDate)) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(requestedDate)) {
         return res.status(400).json({
           success: false,
           message: "يرجى تحديد تاريخ بورصة صحيح",
@@ -33,54 +54,78 @@ class DailyExchangeCostExportController {
 
       const result = await pool
         .request()
-        .input("exchangeDate", sql.Date, exchangeDate)
-        .input(
-          "manufacturedSupplierCode",
-          sql.Int,
-          MANUFACTURED_SUPPLIER_CODE,
-        )
+        .input("exchangeDate", sql.Date, requestedDate)
+        .input("manufacturedSupplierCode", sql.Int, MANUFACTURED_SUPPLIER_CODE)
         .input(
           "manufacturedSupplierName",
           sql.NVarChar(200),
           MANUFACTURED_SUPPLIER_NAME,
         )
+        .input(
+          "manufacturingType",
+          sql.VarChar(20),
+          MANUFACTURING_TYPE,
+        )
         .query(`
           /* ---------------------------------------------------------
-             أسعار البورصة للتاريخ المحدد
+             اختيار البورصة المطلوبة
+
+             الأولوية:
+             1. بورصة التاريخ المطلوب.
+             2. أحدث بورصة مسجلة إذا لم توجد بورصة بالتاريخ المطلوب.
           --------------------------------------------------------- */
+
           SELECT TOP (1)
             Id,
             ExchangeDate,
             WhitePrice,
             BaladiPrice
 
+          INTO #SelectedExchange
+
           FROM dbo.DailyExchanges
 
-          WHERE CAST(ExchangeDate AS DATE) = @exchangeDate
+          ORDER BY
+            CASE
+              WHEN CAST(ExchangeDate AS DATE) = @exchangeDate
+                THEN 0
+              ELSE 1
+            END,
+            ExchangeDate DESC,
+            Id DESC;
 
-          ORDER BY Id DESC;
+
+          /* ---------------------------------------------------------
+             بيانات البورصة المختارة
+          --------------------------------------------------------- */
+
+          SELECT
+            Id,
+            ExchangeDate,
+            WhitePrice,
+            BaladiPrice
+
+          FROM #SelectedExchange;
 
 
           /* ---------------------------------------------------------
              حساب تكاليف الموردين
           --------------------------------------------------------- */
+
           ;WITH SelectedExchange AS (
-            SELECT TOP (1)
+            SELECT
               Id,
               ExchangeDate,
               WhitePrice,
               BaladiPrice
 
-            FROM dbo.DailyExchanges
-
-            WHERE CAST(ExchangeDate AS DATE) = @exchangeDate
-
-            ORDER BY Id DESC
+            FROM #SelectedExchange
           ),
 
           /* ---------------------------------------------------------
-             منتجات البورصة المحددة في التاريخ المطلوب
+             منتجات البورصة المختارة
           --------------------------------------------------------- */
+
           ProductRows AS (
             SELECT
               dep.ProductId,
@@ -114,7 +159,10 @@ class DailyExchangeCostExportController {
 
           /* ---------------------------------------------------------
              معاملات المورد الأساسية
+
+             الحساب يعتمد على BaseFactor.
           --------------------------------------------------------- */
+
           BaseCandidates AS (
             SELECT
               pr.ProductId,
@@ -123,7 +171,9 @@ class DailyExchangeCostExportController {
               cps.SupplierId,
 
               sfp.Id AS FactorProductId,
+
               sfp.BaseFactor AS Factor,
+              sfp.BaseFactor AS BaseFactor,
 
               ISNULL(
                 sfp.BaseAdditionalAmount,
@@ -147,10 +197,10 @@ class DailyExchangeCostExportController {
 
             INNER JOIN dbo.SupplierFactors sf
               ON sf.SupplierId = cps.SupplierId
-             AND sf.StartDate <= @exchangeDate
+             AND sf.StartDate <= CAST(pr.ExchangeDate AS DATE)
              AND (
                sf.EndDate IS NULL
-               OR sf.EndDate >= @exchangeDate
+               OR sf.EndDate >= CAST(pr.ExchangeDate AS DATE)
              )
 
             INNER JOIN dbo.SupplierFactorProducts sfp
@@ -162,7 +212,11 @@ class DailyExchangeCostExportController {
 
           /* ---------------------------------------------------------
              معاملات الفروع
+
+             الحساب يعتمد على BaseFactor وليس معامل الفرع.
+             مع الاحتفاظ بإضافة الفرع وطريقة الحساب الأصلية.
           --------------------------------------------------------- */
+
           BranchCandidates AS (
             SELECT
               pr.ProductId,
@@ -171,7 +225,9 @@ class DailyExchangeCostExportController {
               cps.SupplierId,
 
               sfp.Id AS FactorProductId,
-              sfo.Factor,
+
+              sfp.BaseFactor AS Factor,
+              sfp.BaseFactor AS BaseFactor,
 
               ISNULL(
                 sfo.AdditionalAmount,
@@ -195,10 +251,10 @@ class DailyExchangeCostExportController {
 
             INNER JOIN dbo.SupplierFactors sf
               ON sf.SupplierId = cps.SupplierId
-             AND sf.StartDate <= @exchangeDate
+             AND sf.StartDate <= CAST(pr.ExchangeDate AS DATE)
              AND (
                sf.EndDate IS NULL
-               OR sf.EndDate >= @exchangeDate
+               OR sf.EndDate >= CAST(pr.ExchangeDate AS DATE)
              )
 
             INNER JOIN dbo.SupplierFactorProducts sfp
@@ -214,6 +270,7 @@ class DailyExchangeCostExportController {
           /* ---------------------------------------------------------
              تجميع المرشحين
           --------------------------------------------------------- */
+
           CandidateRows AS (
             SELECT * FROM BaseCandidates
 
@@ -231,8 +288,9 @@ class DailyExchangeCostExportController {
              AMOUNT_THEN_FACTOR:
                (MarketPrice + AdditionalAmount) * Factor
 
-             التقريب إلى 3 منازل عشرية قبل المقارنة
+             التقريب إلى 3 منازل عشرية قبل المقارنة.
           --------------------------------------------------------- */
+
           CalculatedCandidates AS (
             SELECT
               cr.*,
@@ -260,9 +318,8 @@ class DailyExchangeCostExportController {
 
           /* ---------------------------------------------------------
              اختيار أعلى تكلفة فعلية لكل صنف ولكل مورد
-
-             المعامل المختار هو معامل نفس المرشح
           --------------------------------------------------------- */
+
           SupplierCandidateRanking AS (
             SELECT
               cc.*,
@@ -288,11 +345,19 @@ class DailyExchangeCostExportController {
             FROM CalculatedCandidates cc
           ),
 
+          /* ---------------------------------------------------------
+             أفضل تكلفة لكل مورد
+
+             المعامل المعروض هو BaseFactor دائمًا.
+          --------------------------------------------------------- */
+
           BestCostPerSupplier AS (
             SELECT
               ProductId,
               SupplierId,
-              Factor,
+              BaseFactor,
+              AdditionalAmount,
+              CalculationMethod,
               CalculatedCost,
               BranchId,
               FactorSource
@@ -305,11 +370,18 @@ class DailyExchangeCostExportController {
           /* ---------------------------------------------------------
              المنتجات المصنعة
 
-             المورد الثابت 1929
+             هذا التصدير خاص بمنتجات الفراخ فقط.
+
+             الربط:
+               CostProducts.Id = ProductRecipes.ProductId
+
+             نوع التصنيع:
+               ProductRecipes.ManufacturingType = poultry
 
              التكلفة من أحدث ProductCurrentCosts
-             بتاريخ فعال لا يتجاوز تاريخ التقرير
+             بتاريخ فعال لا يتجاوز تاريخ البورصة المختارة.
           --------------------------------------------------------- */
+
           ManufacturedProducts AS (
             SELECT
               cp.Id AS ProductId,
@@ -329,8 +401,11 @@ class DailyExchangeCostExportController {
 
               FROM dbo.ProductCurrentCosts pcc
 
+              CROSS JOIN SelectedExchange se
+
               WHERE pcc.ProductId = cp.Id
-                AND CAST(pcc.EffectiveDate AS DATE) <= @exchangeDate
+                AND CAST(pcc.EffectiveDate AS DATE)
+                    <= CAST(se.ExchangeDate AS DATE)
 
               ORDER BY
                 pcc.EffectiveDate DESC,
@@ -340,13 +415,22 @@ class DailyExchangeCostExportController {
             WHERE cp.ProductCategory = 'MANUFACTURED'
               AND cp.IsActive = 1
               AND latestCost.UnitCost IS NOT NULL
+
+              -- استبعاد البيتزا وأي نوع تصنيع آخر.
+              AND EXISTS (
+                SELECT 1
+
+                FROM dbo.ProductRecipes recipe
+
+                WHERE recipe.ProductId = cp.Id
+                  AND LOWER(
+                    LTRIM(RTRIM(recipe.ManufacturingType))
+                  ) = LOWER(@manufacturingType)
+              )
           )
 
           /* ---------------------------------------------------------
-             النتيجة النهائية:
-
-             1. كل منتج بورصة مع أفضل تكلفة لكل مورد.
-             2. المنتجات المصنعة في عمود المورد الثابت.
+             النتيجة النهائية
           --------------------------------------------------------- */
 
           SELECT
@@ -359,7 +443,9 @@ class DailyExchangeCostExportController {
             bcs.SupplierId AS SupplierCode,
             ss.a_name AS SupplierName,
 
-            bcs.Factor,
+            bcs.BaseFactor AS Factor,
+            bcs.AdditionalAmount,
+            bcs.CalculationMethod,
             bcs.CalculatedCost,
 
             CAST(0 AS BIT) AS IsManufactured
@@ -376,7 +462,8 @@ class DailyExchangeCostExportController {
 
           UNION ALL
 
-          /* المنتجات المصنعة */
+          /* المنتجات المصنعة من نوع الفراخ فقط */
+
           SELECT
             mp.ProductId,
             mp.ProductCode,
@@ -389,6 +476,8 @@ class DailyExchangeCostExportController {
             @manufacturedSupplierName AS SupplierName,
 
             CAST(NULL AS DECIMAL(18, 6)) AS Factor,
+            CAST(NULL AS DECIMAL(18, 3)) AS AdditionalAmount,
+            CAST(NULL AS VARCHAR(30)) AS CalculationMethod,
 
             CAST(
               mp.CalculatedCost AS DECIMAL(18, 3)
@@ -402,11 +491,14 @@ class DailyExchangeCostExportController {
             ProductName,
             ProductId,
             SupplierCode;
+
+          DROP TABLE #SelectedExchange;
         `);
 
       /* ---------------------------------------------------------
          قراءة نتائج الاستعلامين
       --------------------------------------------------------- */
+
       const exchangeRows = result.recordsets?.[0] || [];
       const productRows = result.recordsets?.[1] || [];
 
@@ -415,7 +507,7 @@ class DailyExchangeCostExportController {
       if (!exchangeInfo) {
         return res.status(404).json({
           success: false,
-          message: "لا توجد بورصة مسجلة بهذا التاريخ",
+          message: "لا توجد أي بورصة مسجلة في قاعدة البيانات",
         });
       }
 
@@ -423,58 +515,50 @@ class DailyExchangeCostExportController {
         return res.status(404).json({
           success: false,
           message:
-            "لا توجد منتجات مسجلة في البورصة أو منتجات مصنعة بهذا التاريخ",
+            "لا توجد منتجات مسجلة في البورصة أو منتجات فراخ مصنعة بهذا التاريخ",
         });
       }
 
+      // تاريخ البورصة المستخدمة فعليًا.
+      const actualExchangeDate =
+        formatSqlDate(exchangeInfo.ExchangeDate) || requestedDate;
+
       /* ---------------------------------------------------------
          استخراج الموردين الفعليين من نتائج الحساب
-
-         المورد يظهر فقط إذا كان لديه:
-         - صنف من أصناف البورصة.
-         - ارتباط نشط بالصنف.
-         - معاملة سارية بتاريخ التقرير.
-         - معامل صالح نتج عنه حساب تكلفة.
+         مع استبعاد المورد الثابت للمصنعات.
       --------------------------------------------------------- */
+
       const suppliersMap = new Map();
 
       for (const item of productRows) {
         if (item.IsManufactured) continue;
 
-        if (
-          item.SupplierCode === null ||
-          item.SupplierCode === undefined
-        ) {
+        if (item.SupplierCode === null || item.SupplierCode === undefined) {
           continue;
         }
 
         const supplierCode = String(item.SupplierCode);
 
-        if (
-          Number(supplierCode) === MANUFACTURED_SUPPLIER_CODE
-        ) {
+        if (Number(supplierCode) === MANUFACTURED_SUPPLIER_CODE) {
           continue;
         }
 
         if (!suppliersMap.has(supplierCode)) {
           suppliersMap.set(supplierCode, {
             code: item.SupplierCode,
-            name:
-              String(item.SupplierName || "").trim() ||
-              supplierCode,
+            name: String(item.SupplierName || "").trim() || supplierCode,
           });
         }
       }
 
-      const supplierColumns = Array.from(
-        suppliersMap.values(),
-      ).sort((a, b) =>
+      const supplierColumns = Array.from(suppliersMap.values()).sort((a, b) =>
         a.name.localeCompare(b.name, "ar"),
       );
 
       /* ---------------------------------------------------------
          تجميع المنتجات في صف واحد لكل صنف
       --------------------------------------------------------- */
+
       const productsMap = new Map();
 
       for (const item of productRows) {
@@ -492,60 +576,62 @@ class DailyExchangeCostExportController {
         const product = productsMap.get(productId);
 
         if (item.IsManufactured) {
-          product.ManufacturedCost = roundCostUp(
-            item.CalculatedCost,
-          );
+          product.ManufacturedCost = roundCostUp(item.CalculatedCost);
 
           continue;
         }
 
-        if (
-          item.SupplierCode === null ||
-          item.SupplierCode === undefined
-        ) {
+        if (item.SupplierCode === null || item.SupplierCode === undefined) {
           continue;
         }
 
-        product.Suppliers.set(
-          String(item.SupplierCode),
-          {
-            cost: roundCostUp(item.CalculatedCost),
+        product.Suppliers.set(String(item.SupplierCode), {
+          cost: roundCostUp(item.CalculatedCost),
 
-            factor:
-              item.Factor === null ||
-              item.Factor === undefined
-                ? null
-                : Number(item.Factor),
-          },
-        );
+          // المعامل الأساسي وليس معامل الفرع.
+          factor:
+            item.Factor === null || item.Factor === undefined
+              ? null
+              : Number(item.Factor),
+
+          additionalAmount:
+            item.AdditionalAmount === null ||
+            item.AdditionalAmount === undefined
+              ? null
+              : Number(item.AdditionalAmount),
+
+          calculationMethod: item.CalculationMethod || "",
+        });
       }
 
       /* ---------------------------------------------------------
          تجهيز صفوف Excel
 
-         اسم الصنف
-         تكلفة المورد الأول
-         أعلى معامل المورد الأول
-         تكلفة المورد الثاني
-         أعلى معامل المورد الثاني
-         ...
-         جملة ماركت & مصنعات
+         الترتيب:
+         1. اسم الصنف.
+         2. جملة ماركت & مصنعات.
+         3. باقي الموردين.
       --------------------------------------------------------- */
+
       const products = Array.from(productsMap.values());
 
       const rows = products.map((product) => {
-        const row = [product.ProductName];
+        const row = [product.ProductName, product.ManufacturedCost];
 
         for (const supplier of supplierColumns) {
-          const supplierData = product.Suppliers.get(
-            String(supplier.code),
+          const supplierData = product.Suppliers.get(String(supplier.code));
+
+          row.push(
+            supplierData?.cost ?? null,
+            supplierData?.factor ?? null,
+            supplierData?.additionalAmount ?? null,
+            supplierData?.calculationMethod === "FACTOR_THEN_AMOUNT"
+              ? "المعامل ثم الإضافة"
+              : supplierData?.calculationMethod === "AMOUNT_THEN_FACTOR"
+                ? "الإضافة ثم المعامل"
+                : supplierData?.calculationMethod || null
           );
-
-          row.push(supplierData?.cost ?? null);
-          row.push(supplierData?.factor ?? null);
         }
-
-        row.push(product.ManufacturedCost);
 
         return row;
       });
@@ -553,41 +639,52 @@ class DailyExchangeCostExportController {
       /* ---------------------------------------------------------
          إنشاء ملف Excel
       --------------------------------------------------------- */
+
       const workbook = await XlsxPopulate.fromBlankAsync();
 
       const sheet = workbook.sheet(0).name("تكلفة البورصة");
 
       const firstDataRow = 5;
       const productNameColumn = 1;
-      const firstSupplierColumn = 2;
 
-      const manufacturedColumn =
-        firstSupplierColumn + supplierColumns.length * 2;
+      // المصنعات أول مورد دائمًا.
+      const manufacturedColumn = 2;
 
-      const totalColumns = manufacturedColumn;
+      // باقي الموردين يبدأون من العمود الثالث، ولكل مورد أربعة أعمدة.
+      const firstSupplierColumn = 3;
+
+      const supplierColumnsPerSupplier = 4;
+      const totalColumns =
+        manufacturedColumn + supplierColumns.length * supplierColumnsPerSupplier;
+
       const lastDataRow = firstDataRow + rows.length - 1;
 
       /* ---------------------------------------------------------
          بيانات التقرير أعلى الجدول
       --------------------------------------------------------- */
-      sheet.cell("A1").value("تاريخ التنفيذ");
-      sheet.cell("B1").value(exchangeDate);
+
+      sheet.cell("A1").value("تاريخ البورصة المستخدمة");
+      sheet.cell("B1").value(actualExchangeDate);
 
       sheet.cell("D1").value("البورصة بلدي");
-      sheet.cell("E1").value(
-        exchangeInfo.BaladiPrice === null ||
-        exchangeInfo.BaladiPrice === undefined
-          ? ""
-          : Number(exchangeInfo.BaladiPrice),
-      );
+      sheet
+        .cell("E1")
+        .value(
+          exchangeInfo.BaladiPrice === null ||
+            exchangeInfo.BaladiPrice === undefined
+            ? ""
+            : Number(exchangeInfo.BaladiPrice),
+        );
 
       sheet.cell("G1").value("البورصة أبيض");
-      sheet.cell("H1").value(
-        exchangeInfo.WhitePrice === null ||
-        exchangeInfo.WhitePrice === undefined
-          ? ""
-          : Number(exchangeInfo.WhitePrice),
-      );
+      sheet
+        .cell("H1")
+        .value(
+          exchangeInfo.WhitePrice === null ||
+            exchangeInfo.WhitePrice === undefined
+            ? ""
+            : Number(exchangeInfo.WhitePrice),
+        );
 
       sheet.range("A1:H1").style({
         bold: true,
@@ -629,148 +726,88 @@ class DailyExchangeCostExportController {
 
       /* ---------------------------------------------------------
          عناوين الجدول
-
-         الصف الثالث: اسم المورد
-         الصف الرابع: التكلفة وأعلى معامل
       --------------------------------------------------------- */
+
       sheet.cell(3, productNameColumn).value("اسم الصنف");
 
-      sheet
-        .range(3, productNameColumn, 4, productNameColumn)
-        .merged(true);
+      sheet.range(3, productNameColumn, 4, productNameColumn).merged(true);
 
-      for (
-        let index = 0;
-        index < supplierColumns.length;
-        index += 1
-      ) {
+      // المصنعات أول مورد.
+      sheet.range(3, manufacturedColumn, 4, manufacturedColumn).merged(true);
+
+      sheet.cell(3, manufacturedColumn).value(MANUFACTURED_SUPPLIER_NAME);
+
+      // باقي الموردين.
+      for (let index = 0; index < supplierColumns.length; index += 1) {
         const supplier = supplierColumns[index];
 
         const costColumn =
-          firstSupplierColumn + index * 2;
+          firstSupplierColumn + index * supplierColumnsPerSupplier;
 
-        const factorColumn = costColumn + 1;
+        const lastSupplierColumn =
+          costColumn + supplierColumnsPerSupplier - 1;
 
-        sheet
-          .range(3, costColumn, 3, factorColumn)
-          .merged(true);
+        sheet.range(3, costColumn, 3, lastSupplierColumn).merged(true);
 
         sheet.cell(3, costColumn).value(supplier.name);
 
         sheet.cell(4, costColumn).value("التكلفة");
-        sheet.cell(4, factorColumn).value("أعلى معامل");
+        sheet.cell(4, costColumn + 1).value("المعامل الأساسي");
+        sheet.cell(4, costColumn + 2).value("التكلفة المضافة");
+        sheet.cell(4, costColumn + 3).value("طريقة الحساب");
       }
-
-      // عمود المصنعات في نهاية الجدول
-      sheet
-        .range(
-          3,
-          manufacturedColumn,
-          4,
-          manufacturedColumn,
-        )
-        .merged(true);
-
-      sheet
-        .cell(3, manufacturedColumn)
-        .value(MANUFACTURED_SUPPLIER_NAME);
 
       /* ---------------------------------------------------------
          إدراج البيانات
       --------------------------------------------------------- */
+
       sheet.cell(firstDataRow, 1).value(rows);
 
       /* ---------------------------------------------------------
          تنسيق رؤوس الجدول
       --------------------------------------------------------- */
-      sheet
-        .range(3, 1, 3, totalColumns)
-        .style({
-          bold: true,
-          fill: "1F4E78",
-          fontColor: "FFFFFF",
-          horizontalAlignment: "center",
-          verticalAlignment: "center",
-          wrapText: true,
-        });
 
-      sheet
-        .range(4, 1, 4, totalColumns)
-        .style({
-          bold: true,
-          fill: "D9EAF7",
-          fontColor: "1F2937",
-          horizontalAlignment: "center",
-          verticalAlignment: "center",
-          wrapText: true,
-        });
+      sheet.range(3, 1, 3, totalColumns).style({
+        bold: true,
+        fill: "1F4E78",
+        fontColor: "FFFFFF",
+        horizontalAlignment: "center",
+        verticalAlignment: "center",
+        wrapText: true,
+      });
+
+      sheet.range(4, 1, 4, totalColumns).style({
+        bold: true,
+        fill: "D9EAF7",
+        fontColor: "1F2937",
+        horizontalAlignment: "center",
+        verticalAlignment: "center",
+        wrapText: true,
+      });
 
       /* ---------------------------------------------------------
          تنسيق بيانات المنتجات
       --------------------------------------------------------- */
-      sheet
-        .range(
-          firstDataRow,
-          1,
-          lastDataRow,
-          totalColumns,
-        )
-        .style({
-          horizontalAlignment: "center",
-          verticalAlignment: "center",
-          wrapText: true,
-          border: {
-            style: "thin",
-            color: "D9E2F3",
-          },
-        });
 
-      // اسم الصنف
+      sheet.range(firstDataRow, 1, lastDataRow, totalColumns).style({
+        horizontalAlignment: "center",
+        verticalAlignment: "center",
+        wrapText: true,
+        border: {
+          style: "thin",
+          color: "D9E2F3",
+        },
+      });
+
+      // اسم الصنف.
       sheet
-        .range(
-          firstDataRow,
-          productNameColumn,
-          lastDataRow,
-          productNameColumn,
-        )
+        .range(firstDataRow, productNameColumn, lastDataRow, productNameColumn)
         .style({
           horizontalAlignment: "right",
           bold: true,
         });
 
-      // أعمدة الموردين
-      for (
-        let index = 0;
-        index < supplierColumns.length;
-        index += 1
-      ) {
-        const costColumn =
-          firstSupplierColumn + index * 2;
-
-        const factorColumn = costColumn + 1;
-
-        // التكلفة بعد التقريب لأعلى جنيه
-        sheet
-          .range(
-            firstDataRow,
-            costColumn,
-            lastDataRow,
-            costColumn,
-          )
-          .style("numberFormat", "0");
-
-        // المعامل الخاص بأعلى تكلفة فعلية
-        sheet
-          .range(
-            firstDataRow,
-            factorColumn,
-            lastDataRow,
-            factorColumn,
-          )
-          .style("numberFormat", "0.000");
-      }
-
-      // تكلفة جملة ماركت & مصنعات
+      // تكلفة جملة ماركت & مصنعات.
       sheet
         .range(
           firstDataRow,
@@ -784,50 +821,92 @@ class DailyExchangeCostExportController {
           fill: "E2F0D9",
         });
 
+      // أعمدة باقي الموردين.
+      for (let index = 0; index < supplierColumns.length; index += 1) {
+        const costColumn =
+          firstSupplierColumn + index * supplierColumnsPerSupplier;
+
+        const factorColumn = costColumn + 1;
+        const additionalAmountColumn = costColumn + 2;
+        const calculationMethodColumn = costColumn + 3;
+
+        // التكلفة بعد التقريب لأعلى جنيه.
+        sheet
+          .range(firstDataRow, costColumn, lastDataRow, costColumn)
+          .style("numberFormat", "0");
+
+        // المعامل الأساسي.
+        sheet
+          .range(firstDataRow, factorColumn, lastDataRow, factorColumn)
+          .style("numberFormat", "0.000");
+
+        // التكلفة المضافة.
+        sheet
+          .range(
+            firstDataRow,
+            additionalAmountColumn,
+            lastDataRow,
+            additionalAmountColumn
+          )
+          .style("numberFormat", "0.000");
+
+        // طريقة الحساب.
+        sheet
+          .range(
+            firstDataRow,
+            calculationMethodColumn,
+            lastDataRow,
+            calculationMethodColumn
+          )
+          .style({
+            horizontalAlignment: "center",
+            wrapText: true,
+          });
+      }
+
       /* ---------------------------------------------------------
          ارتفاعات الصفوف
       --------------------------------------------------------- */
+
       sheet.row(1).height(30);
       sheet.row(3).height(35);
       sheet.row(4).height(28);
 
-      for (
-        let row = firstDataRow;
-        row <= lastDataRow;
-        row += 1
-      ) {
+      for (let row = firstDataRow; row <= lastDataRow; row += 1) {
         sheet.row(row).height(25);
       }
 
       /* ---------------------------------------------------------
          عرض الأعمدة
       --------------------------------------------------------- */
-      sheet.column(productNameColumn).width(30);
 
-      for (
-        let index = 0;
-        index < supplierColumns.length;
-        index += 1
-      ) {
+      sheet.column(productNameColumn).width(30);
+      sheet.column(manufacturedColumn).width(25);
+
+      for (let index = 0; index < supplierColumns.length; index += 1) {
         const costColumn =
-          firstSupplierColumn + index * 2;
+          firstSupplierColumn + index * supplierColumnsPerSupplier;
 
         const factorColumn = costColumn + 1;
+        const additionalAmountColumn = costColumn + 2;
+        const calculationMethodColumn = costColumn + 3;
 
         sheet.column(costColumn).width(16);
         sheet.column(factorColumn).width(16);
+        sheet.column(additionalAmountColumn).width(16);
+        sheet.column(calculationMethodColumn).width(22);
       }
-
-      sheet.column(manufacturedColumn).width(25);
 
       /* ---------------------------------------------------------
          تثبيت صفوف العناوين
       --------------------------------------------------------- */
+
       sheet.freezePanes(4, 0);
 
       /* ---------------------------------------------------------
          إرسال ملف Excel
       --------------------------------------------------------- */
+
       const buffer = await workbook.outputAsync();
 
       res.setHeader(
@@ -837,15 +916,12 @@ class DailyExchangeCostExportController {
 
       res.setHeader(
         "Content-Disposition",
-        `attachment; filename="daily-exchange-cost-${exchangeDate}.xlsx"`,
+        `attachment; filename="daily-exchange-cost-${actualExchangeDate}.xlsx"`,
       );
 
       return res.send(Buffer.from(buffer));
     } catch (error) {
-      console.error(
-        "Daily exchange cost Excel export error:",
-        error,
-      );
+      console.error("Daily exchange cost Excel export error:", error);
 
       return res.status(500).json({
         success: false,

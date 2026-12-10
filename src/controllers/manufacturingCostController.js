@@ -1705,6 +1705,7 @@ class ManufacturingCostController {
           SELECT TOP (1) r.*
           FROM dbo.ProductRecipes r
           WHERE r.ProductId = cp.Id
+            AND r.ManufacturingType = 'poultry'
             AND r.IsActive = 1
           ORDER BY r.VersionNumber DESC, r.Id DESC
         ) recipe
@@ -1721,6 +1722,7 @@ class ManufacturingCostController {
 
         WHERE cp.ProductCategory = 'MANUFACTURED'
           AND cp.IsActive = 1
+          AND recipe.ManufacturingType = 'poultry'
 
         ORDER BY
           cp.UpdatedAt DESC,
@@ -1849,6 +1851,7 @@ class ManufacturingCostController {
             SELECT TOP (1) *
             FROM dbo.ProductRecipes r
             WHERE r.ProductId = cp.Id
+              AND r.ManufacturingType = 'poultry'
               AND r.IsActive = 1
             ORDER BY r.VersionNumber DESC, r.Id DESC
           ) r
@@ -1866,6 +1869,11 @@ class ManufacturingCostController {
           WHERE cp.Id = @id
             AND cp.ProductCategory = 'MANUFACTURED'
             AND cp.IsActive = 1
+            AND EXISTS (
+              SELECT 1 FROM dbo.ProductRecipes typeCheck
+              WHERE typeCheck.ProductId = cp.Id
+                AND typeCheck.ManufacturingType = 'poultry'
+            )
         `);
 
       if (!result.recordset.length) {
@@ -2501,7 +2509,12 @@ class ManufacturingCostController {
           FROM dbo.CostProducts WITH (UPDLOCK, HOLDLOCK)
           WHERE Id = @id
             AND ProductCategory = 'MANUFACTURED'
-            AND IsActive = 1;
+            AND IsActive = 1
+            AND EXISTS (
+              SELECT 1 FROM dbo.ProductRecipes typeCheck
+              WHERE typeCheck.ProductId = dbo.CostProducts.Id
+                AND typeCheck.ManufacturingType = 'poultry'
+            );
         `);
 
         if (!existing.recordset.length) {
@@ -2637,6 +2650,7 @@ class ManufacturingCostController {
           IsActive
         FROM dbo.ProductRecipes WITH (UPDLOCK, HOLDLOCK)
         WHERE ProductId = @productId
+          AND ManufacturingType = 'poultry'
         ORDER BY
           CASE WHEN IsActive = 1 THEN 0 ELSE 1 END,
           VersionNumber DESC,
@@ -2710,7 +2724,8 @@ class ManufacturingCostController {
             PackagingCostPerKg = @packagingCostPerKg,
             Notes = @notes,
             IsActive = 1
-          WHERE Id = @recipeId;
+          WHERE Id = @recipeId
+            AND ManufacturingType = 'poultry';
         `);
 
         await transaction
@@ -2720,6 +2735,7 @@ class ManufacturingCostController {
           UPDATE dbo.ProductRecipes
           SET IsActive = 0
           WHERE ProductId = @productId
+            AND ManufacturingType = 'poultry'
             AND Id <> @recipeId
             AND IsActive = 1;
         `);
@@ -2742,6 +2758,7 @@ class ManufacturingCostController {
           .input("createdBy", sql.Int, getUserId(req)).query(`
           INSERT INTO dbo.ProductRecipes (
             ProductId,
+            ManufacturingType,
             VersionNumber,
             EffectiveDate,
             OutputQuantity,
@@ -2754,6 +2771,7 @@ class ManufacturingCostController {
           OUTPUT INSERTED.Id
           VALUES (
             @productId,
+            'poultry',
             @version,
             @effectiveDate,
             @outputQuantity,
@@ -3133,7 +3151,12 @@ class ManufacturingCostController {
           SELECT Id
           FROM dbo.CostProducts
           WHERE Id = @id
-            AND ProductCategory = 'MANUFACTURED';
+            AND ProductCategory = 'MANUFACTURED'
+            AND EXISTS (
+              SELECT 1 FROM dbo.ProductRecipes typeCheck
+              WHERE typeCheck.ProductId = dbo.CostProducts.Id
+                AND typeCheck.ManufacturingType = 'poultry'
+            );
         `);
 
         if (!productResult.recordset.length) {
@@ -3212,7 +3235,8 @@ class ManufacturingCostController {
           FROM dbo.ProductRecipeItems ri
           INNER JOIN dbo.ProductRecipes r
             ON r.Id = ri.RecipeId
-          WHERE r.ProductId = @id;
+          WHERE r.ProductId = @id
+            AND r.ManufacturingType = 'poultry';
         `);
 
         /* ------------------------------------------------------------ */
@@ -3221,7 +3245,8 @@ class ManufacturingCostController {
 
         await new sql.Request(tx).input("id", sql.BigInt, id).query(`
           DELETE FROM dbo.ProductRecipes
-          WHERE ProductId = @id;
+          WHERE ProductId = @id
+            AND ManufacturingType = 'poultry';
         `);
 
         /* ------------------------------------------------------------ */
@@ -3307,7 +3332,12 @@ class ManufacturingCostController {
             UpdatedAt = SYSDATETIME()
           WHERE Id = @id
             AND ProductCategory = 'MANUFACTURED'
-            AND IsActive = 1;
+            AND IsActive = 1
+            AND EXISTS (
+              SELECT 1 FROM dbo.ProductRecipes typeCheck
+              WHERE typeCheck.ProductId = dbo.CostProducts.Id
+                AND typeCheck.ManufacturingType = 'poultry'
+            );
 
           SELECT @@ROWCOUNT AS affectedRows;
         `);

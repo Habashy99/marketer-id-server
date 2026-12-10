@@ -1,4 +1,3 @@
-
 import { retailPoolPromise, sql } from "../config/db.js";
 import XlsxPopulate from "xlsx-populate";
 
@@ -15,12 +14,35 @@ const SELLING_CATEGORIES = [
 const MANUFACTURED_SUPPLIER_CODE = 1929;
 const MANUFACTURED_SUPPLIER_NAME = "جملة ماركت & مصنعات";
 
+// هذا الملف خاص بمنتجات تصنيع الفراخ فقط.
+const MANUFACTURING_TYPE = "poultry";
+
 const roundTo3 = (value) =>
   Math.round((Number(value) + Number.EPSILON) * 1000) / 1000;
 
-// تقريب سعر البيع لأعلى إلى أقرب جنيه صحيح.
+// تقريب التكلفة وسعر البيع لأعلى إلى أقرب جنيه صحيح.
 const roundSellingPriceUp = (value) =>
   Math.ceil(Number(value) - 1e-10);
+
+const roundCostUp = (value) => {
+  if (value === null || value === undefined || value === "") return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? roundSellingPriceUp(number) : null;
+};
+
+const getCalculationMethodLabel = (method, factorSource) => {
+  if (factorSource === "DIRECT") return "تكلفة مسجلة مباشرة";
+
+  if (method === "FACTOR_THEN_AMOUNT") {
+    return "المعامل ثم الإضافة";
+  }
+
+  if (method === "AMOUNT_THEN_FACTOR" || !method) {
+    return "الإضافة ثم المعامل";
+  }
+
+  return method;
+};
 
 class DailyExchangeExportController {
   static async exportExcel(req, res) {
@@ -44,6 +66,11 @@ class DailyExchangeExportController {
           sql.Int,
           MANUFACTURED_SUPPLIER_CODE,
         )
+        .input(
+          "manufacturingType",
+          sql.VarChar(20),
+          MANUFACTURING_TYPE,
+        )
         .query(`
           ;WITH SelectedExchange AS (
             SELECT TOP (1)
@@ -52,8 +79,15 @@ class DailyExchangeExportController {
               WhitePrice,
               BaladiPrice
             FROM dbo.DailyExchanges
-            WHERE CAST(ExchangeDate AS DATE) = @exchangeDate
-            ORDER BY Id DESC
+            WHERE CAST(ExchangeDate AS DATE) <= @exchangeDate
+            ORDER BY CAST(ExchangeDate AS DATE) DESC, Id DESC
+          ),
+
+          EffectiveDate AS (
+            SELECT COALESCE(
+              (SELECT TOP (1) CAST(ExchangeDate AS DATE) FROM SelectedExchange),
+              @exchangeDate
+            ) AS Value
           ),
 
           /* ---------------------------------------------------------
@@ -107,10 +141,10 @@ class DailyExchangeExportController {
              AND cps.IsActive = 1
             INNER JOIN dbo.SupplierFactors sf
               ON sf.SupplierId = cps.SupplierId
-             AND sf.StartDate <= @exchangeDate
+             AND sf.StartDate <= CAST(pr.ExchangeDate AS DATE)
              AND (
                sf.EndDate IS NULL
-               OR sf.EndDate >= @exchangeDate
+               OR sf.EndDate >= CAST(pr.ExchangeDate AS DATE)
              )
             INNER JOIN dbo.SupplierFactorProducts sfp
               ON sfp.SupplierFactorId = sf.Id
@@ -138,10 +172,10 @@ class DailyExchangeExportController {
              AND cps.IsActive = 1
             INNER JOIN dbo.SupplierFactors sf
               ON sf.SupplierId = cps.SupplierId
-             AND sf.StartDate <= @exchangeDate
+             AND sf.StartDate <= CAST(pr.ExchangeDate AS DATE)
              AND (
                sf.EndDate IS NULL
-               OR sf.EndDate >= @exchangeDate
+               OR sf.EndDate >= CAST(pr.ExchangeDate AS DATE)
              )
             INNER JOIN dbo.SupplierFactorProducts sfp
               ON sfp.SupplierFactorId = sf.Id
@@ -241,10 +275,11 @@ class DailyExchangeExportController {
                   ppm.Id DESC
               ) AS MarginRowNumber
             FROM dbo.ProductProfitMargins ppm
-            WHERE ppm.StartDate <= @exchangeDate
+            CROSS JOIN EffectiveDate ed
+            WHERE ppm.StartDate <= ed.Value
               AND (
                 ppm.EndDate IS NULL
-                OR ppm.EndDate >= @exchangeDate
+                OR ppm.EndDate >= ed.Value
               )
           ),
 
@@ -299,8 +334,7 @@ class DailyExchangeExportController {
           ),
 
           /* ---------------------------------------------------------
-             المنتجات المصنعة وتكلفتها من ProductCurrentCosts
-             المورد الثابت: جملة ماركت & مصنعات - 1929
+             المنتجات المصنعة - فراخ فقط
           --------------------------------------------------------- */
           ManufacturedProducts AS (
             SELECT
@@ -309,7 +343,7 @@ class DailyExchangeExportController {
               cp.Barcode,
               cp.Itemean,
               cp.ProductName,
-              @exchangeDate AS ExchangeDate,
+              ed.Value AS ExchangeDate,
 
               CAST(NULL AS DECIMAL(18, 3)) AS WhitePrice,
               CAST(NULL AS DECIMAL(18, 3)) AS BaladiPrice,
@@ -320,6 +354,9 @@ class DailyExchangeExportController {
               ) AS SupplierName,
 
               CAST(NULL AS DECIMAL(18, 6)) AS Factor,
+              CAST(0 AS DECIMAL(18, 3)) AS AdditionalAmount,
+              CAST(NULL AS VARCHAR(30)) AS CalculationMethod,
+              CAST('DIRECT' AS VARCHAR(10)) AS FactorSource,
 
               CAST(latestCost.UnitCost AS DECIMAL(18, 3))
                 AS CalculatedCost,
@@ -333,13 +370,14 @@ class DailyExchangeExportController {
               pm.AssiutMargin
 
             FROM dbo.CostProducts cp
+            CROSS JOIN EffectiveDate ed
 
             OUTER APPLY (
               SELECT TOP (1)
                 pcc.UnitCost
               FROM dbo.ProductCurrentCosts pcc
               WHERE pcc.ProductId = cp.Id
-                AND CAST(pcc.EffectiveDate AS DATE) <= @exchangeDate
+                AND CAST(pcc.EffectiveDate AS DATE) <= ed.Value
               ORDER BY
                 pcc.EffectiveDate DESC,
                 pcc.Id DESC
@@ -351,12 +389,20 @@ class DailyExchangeExportController {
             WHERE cp.ProductCategory = 'MANUFACTURED'
               AND cp.IsActive = 1
               AND latestCost.UnitCost IS NOT NULL
+              AND EXISTS (
+                SELECT 1
+                FROM dbo.ProductRecipes recipe
+                WHERE recipe.ProductId = cp.Id
+                  AND LOWER(
+                    LTRIM(RTRIM(recipe.ManufacturingType))
+                  ) = LOWER(@manufacturingType)
+              )
           )
 
           /* ---------------------------------------------------------
              النتيجة النهائية:
              1. منتجات البورصة
-             2. المنتجات المصنعة
+             2. منتجات الفراخ المصنعة فقط
           --------------------------------------------------------- */
 
           SELECT
@@ -372,6 +418,9 @@ class DailyExchangeExportController {
             bpc.SupplierId AS SupplierCode,
             ss.a_name AS SupplierName,
             bpc.Factor,
+            bpc.AdditionalAmount,
+            bpc.CalculationMethod,
+            bpc.FactorSource,
             bpc.CalculatedCost,
 
             pm.AlexandriaMargin,
@@ -407,6 +456,9 @@ class DailyExchangeExportController {
             mp.SupplierCode,
             mp.SupplierName,
             mp.Factor,
+            mp.AdditionalAmount,
+            mp.CalculationMethod,
+            mp.FactorSource,
             mp.CalculatedCost,
             mp.AlexandriaMargin,
             mp.CairoMargin,
@@ -423,17 +475,35 @@ class DailyExchangeExportController {
             ProductId;
         `);
 
+      // جلب أسعار البورصة بشكل مستقل حتى لا تعتمد على أول صف،
+      // فقد يكون أول صف من منتجات التصنيع وأسعاره NULL.
+      const exchangeSummaryResult = await pool
+        .request()
+        .input("exchangeDate", sql.Date, exchangeDate)
+        .query(`
+          SELECT TOP (1)
+            CONVERT(CHAR(10), ExchangeDate, 23) AS ExchangeDate,
+            WhitePrice,
+            BaladiPrice
+          FROM dbo.DailyExchanges
+          WHERE CAST(ExchangeDate AS DATE) <= @exchangeDate
+          ORDER BY CAST(ExchangeDate AS DATE) DESC, Id DESC
+        `);
+
+      const exchangeSummary = exchangeSummaryResult.recordset[0] ?? null;
+
       if (!result.recordset.length) {
         return res.status(404).json({
           success: false,
-          message: "لا توجد منتجات مسجلة في البورصة أو منتجات مصنعة بهذا التاريخ",
+          message:
+            "لا توجد منتجات مسجلة في البورصة أو منتجات فراخ مصنعة بهذا التاريخ",
         });
       }
 
-      const firstRow = result.recordset[0];
-
       /* ---------------------------------------------------------
          تجهيز صفوف Excel
+         التكلفة المعروضة مقربة لأعلى، بينما سعر البيع يُحسب
+         من التكلفة الفعلية ذات الكسور كما في المعادلة الأصلية.
       --------------------------------------------------------- */
       const rows = result.recordset.map((item) => {
         const cost =
@@ -442,16 +512,29 @@ class DailyExchangeExportController {
             ? null
             : Number(item.CalculatedCost);
 
+        const additionalAmount =
+          item.AdditionalAmount === null ||
+          item.AdditionalAmount === undefined
+            ? null
+            : Number(item.AdditionalAmount);
+
         const row = [
           item.SupplierCode ?? "",
           item.SupplierName ?? "",
           item.Barcode ?? "",
           item.Itemean ?? "",
           item.ProductName ?? "",
-          item.Factor === null || item.Factor === undefined
-            ? null
-            : Number(item.Factor),
-          cost,
+          item.FactorSource === "DIRECT"
+            ? "—"
+            : item.Factor === null || item.Factor === undefined
+              ? null
+              : Number(item.Factor),
+          item.FactorSource === "DIRECT" ? "—" : additionalAmount,
+          getCalculationMethodLabel(
+            item.CalculationMethod,
+            item.FactorSource,
+          ),
+          roundCostUp(cost),
         ];
 
         for (const category of SELLING_CATEGORIES) {
@@ -481,28 +564,36 @@ class DailyExchangeExportController {
       const workbook = await XlsxPopulate.fromBlankAsync();
       const sheet = workbook.sheet(0).name("تنفيذ البيع");
 
-      const totalColumns = 7 + SELLING_CATEGORIES.length * 2;
+      const baseColumnCount = 9;
+      const totalColumns =
+        baseColumnCount + SELLING_CATEGORIES.length * 2;
       const firstDataRow = 5;
       const lastDataRow = firstDataRow + rows.length - 1;
 
       // بيانات التقرير أعلى الجدول
       sheet.cell("A1").value("تاريخ التنفيذ");
-      sheet.cell("B1").value(exchangeDate);
+      sheet.cell("B1").value(
+        exchangeSummary?.ExchangeDate
+          ? String(exchangeSummary.ExchangeDate).slice(0, 10)
+          : exchangeDate,
+      );
 
       sheet.cell("D1").value("البورصة بلدي");
       sheet.cell("E1").value(
-        firstRow.BaladiPrice === null ||
-        firstRow.BaladiPrice === undefined
+        !exchangeSummary ||
+        exchangeSummary.BaladiPrice === null ||
+        exchangeSummary.BaladiPrice === undefined
           ? ""
-          : Number(firstRow.BaladiPrice),
+          : Number(exchangeSummary.BaladiPrice),
       );
 
       sheet.cell("G1").value("البورصة أبيض");
       sheet.cell("H1").value(
-        firstRow.WhitePrice === null ||
-        firstRow.WhitePrice === undefined
+        !exchangeSummary ||
+        exchangeSummary.WhitePrice === null ||
+        exchangeSummary.WhitePrice === undefined
           ? ""
-          : Number(firstRow.WhitePrice),
+          : Number(exchangeSummary.WhitePrice),
       );
 
       sheet.range("A1:H1").style({
@@ -551,6 +642,8 @@ class DailyExchangeExportController {
         "رقم الصنف (Itemean)",
         "اسم الصنف",
         "أعلى معامل",
+        "التكلفة المضافة",
+        "طريقة الحساب",
         "التكلفة",
       ];
 
@@ -563,7 +656,7 @@ class DailyExchangeExportController {
 
       // عناوين فئات البيع
       SELLING_CATEGORIES.forEach((category, index) => {
-        const marginColumn = 8 + index * 2;
+        const marginColumn = baseColumnCount + 1 + index * 2;
         const sellingColumn = marginColumn + 1;
 
         sheet
@@ -571,7 +664,6 @@ class DailyExchangeExportController {
           .merged(true);
 
         sheet.cell(3, marginColumn).value(category.name);
-
         sheet.cell(4, marginColumn).value("هامش الربح %");
         sheet.cell(4, sellingColumn).value("سعر البيع");
       });
@@ -608,14 +700,22 @@ class DailyExchangeExportController {
             wrapText: true,
           });
 
-        // تنسيق المعامل والتكلفة
+        // تنسيق المعامل والتكلفة المضافة
         sheet
           .range(firstDataRow, 6, lastDataRow, 7)
           .style("numberFormat", "0.000");
 
+        // التكلفة المعروضة بعد التقريب لأعلى
+        sheet
+          .range(firstDataRow, 9, lastDataRow, 9)
+          .style({
+            numberFormat: "0",
+            bold: true,
+          });
+
         // تنسيق الهوامش وأسعار البيع
         SELLING_CATEGORIES.forEach((category, index) => {
-          const marginColumn = 8 + index * 2;
+          const marginColumn = baseColumnCount + 1 + index * 2;
           const sellingColumn = marginColumn + 1;
 
           sheet
@@ -627,7 +727,7 @@ class DailyExchangeExportController {
             )
             .style("numberFormat", '0.00"%"');
 
-          // سعر البيع أصبح جنيهًا صحيحًا بدون كسور
+          // سعر البيع جنيه صحيح بدون كسور
           sheet
             .range(
               firstDataRow,
@@ -669,11 +769,13 @@ class DailyExchangeExportController {
       sheet.column(4).width(20);
       sheet.column(5).width(30);
       sheet.column(6).width(15);
-      sheet.column(7).width(15);
+      sheet.column(7).width(17);
+      sheet.column(8).width(38);
+      sheet.column(9).width(15);
 
       // عرض أعمدة الفئات
       for (
-        let column = 8;
+        let column = baseColumnCount + 1;
         column <= totalColumns;
         column += 1
       ) {
