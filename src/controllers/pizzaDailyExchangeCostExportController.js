@@ -5,19 +5,6 @@ import XlsxPopulate from "xlsx-populate";
 const MANUFACTURED_SUPPLIER_NAME = "جملة ماركت & مصنعات";
 const MANUFACTURING_TYPE = "pizza";
 
-// التقريب لأعلى لأقرب جنيه صحيح
-// 66.3 = 67
-// 63.26 = 64
-const roundCostUp = (value) => {
-  if (value === null || value === undefined) return null;
-
-  const number = Number(value);
-
-  return Number.isFinite(number)
-    ? Math.ceil(number - 1e-10)
-    : null;
-};
-
 class PizzaDailyExchangeCostExportController {
   static async exportExcel(req, res) {
     try {
@@ -128,7 +115,7 @@ class PizzaDailyExchangeCostExportController {
         "التكلفة",
       ];
 
-      // دمج خلايا العناوين رأسياً للحفاظ على شكل التنسيق
+      // دمج خلايا العناوين رأسياً
       headers.forEach((header, index) => {
         const column = index + 1;
 
@@ -145,13 +132,17 @@ class PizzaDailyExchangeCostExportController {
         wrapText: true,
       });
 
-      // تجهيز بيانات المنتجات
+      // تجهيز البيانات بالقيمة الفعلية للتكلفة
+      // بدون تقريب أو زيادة
       const rows = products.map((item) => [
         item.ProductName || "",
         item.Itemean ? String(item.Itemean).trim() : "",
         item.Barcode ? String(item.Barcode).trim() : "",
         MANUFACTURED_SUPPLIER_NAME,
-        roundCostUp(item.CalculatedCost),
+        item.CalculatedCost === null ||
+        item.CalculatedCost === undefined
+          ? null
+          : Number(item.CalculatedCost),
       ]);
 
       // إدخال البيانات في Excel
@@ -216,14 +207,14 @@ class PizzaDailyExchangeCostExportController {
         horizontalAlignment: "center",
       });
 
-      // تنسيق التكلفة
+      // تنسيق التكلفة الفعلية بدون تقريب
       sheet.range(
         firstDataRow,
         5,
         lastDataRow,
         5
       ).style({
-        numberFormat: "0",
+        numberFormat: "0.00########",
         bold: true,
         fill: "E2F0D9",
       });

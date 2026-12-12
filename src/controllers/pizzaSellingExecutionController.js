@@ -28,8 +28,7 @@ const pizzaSellingExecutionController = {
       // مصنعات البيتزا فقط، وتكلفة التصنيع المسجلة حتى التاريخ المختار.
       const productsResult = await pool
         .request()
-        .input("AsOfDate", sql.Date, requestedDate)
-        .query(`
+        .input("AsOfDate", sql.Date, requestedDate).query(`
           SELECT
             cp.Id AS productId,
             cp.ProductCode AS productCode,
@@ -74,14 +73,14 @@ const pizzaSellingExecutionController = {
       if (!productsResult.recordset.length) {
         return res.status(404).json({
           success: false,
-          message: "لا توجد مصنعات بيتزا لها تكلفة تصنيع مسجلة في التاريخ المحدد.",
+          message:
+            "لا توجد مصنعات بيتزا لها تكلفة تصنيع مسجلة في التاريخ المحدد.",
         });
       }
 
       const marginsResult = await pool
         .request()
-        .input("AsOfDate", sql.Date, requestedDate)
-        .query(`
+        .input("AsOfDate", sql.Date, requestedDate).query(`
           SELECT
             pm.ProductId AS productId,
             pm.SellingCategory AS sellingCategory,
@@ -109,8 +108,9 @@ const pizzaSellingExecutionController = {
           marginsByProduct.set(productId, {});
         }
 
-        marginsByProduct.get(productId)[margin.sellingCategory] =
-          Number(margin.profitMargin);
+        marginsByProduct.get(productId)[margin.sellingCategory] = Number(
+          margin.profitMargin,
+        );
       }
 
       const baseColumnCount = 6;
@@ -247,7 +247,7 @@ const pizzaSellingExecutionController = {
         });
 
         sheet.range(firstDataRow, 5, lastDataRow, 5).style({
-          numberFormat: "0",
+          numberFormat: "0.000",
           bold: true,
         });
 
@@ -276,7 +276,11 @@ const pizzaSellingExecutionController = {
       sheet.column(5).width(17);
       sheet.column(6).width(18);
 
-      for (let column = baseColumnCount + 1; column <= totalColumns; column += 1) {
+      for (
+        let column = baseColumnCount + 1;
+        column <= totalColumns;
+        column += 1
+      ) {
         sheet.column(column).width(17);
       }
 
@@ -300,10 +304,11 @@ const pizzaSellingExecutionController = {
       return res.status(500).json({
         success: false,
         message: "حدث خطأ أثناء تجهيز ملف تنفيذ بيع البيتزا",
-        error: process.env.NODE_ENV === "development" ? error.message : undefined,
+        error:
+          process.env.NODE_ENV === "development" ? error.message : undefined,
       });
     }
-  }
+  },
 };
 
 export default pizzaSellingExecutionController;

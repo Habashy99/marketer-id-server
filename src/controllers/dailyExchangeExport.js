@@ -21,13 +21,14 @@ const roundTo3 = (value) =>
   Math.round((Number(value) + Number.EPSILON) * 1000) / 1000;
 
 // تقريب التكلفة وسعر البيع لأعلى إلى أقرب جنيه صحيح.
-const roundSellingPriceUp = (value) =>
-  Math.ceil(Number(value) - 1e-10);
+const roundSellingPriceUp = (value) => Math.ceil(Number(value) - 1e-10);
 
 const roundCostUp = (value) => {
   if (value === null || value === undefined || value === "") return null;
+
   const number = Number(value);
-  return Number.isFinite(number) ? roundSellingPriceUp(number) : null;
+
+  return Number.isFinite(number) ? number : null;
 };
 
 const getCalculationMethodLabel = (method, factorSource) => {
@@ -61,17 +62,8 @@ class DailyExchangeExportController {
       const result = await pool
         .request()
         .input("exchangeDate", sql.Date, exchangeDate)
-        .input(
-          "manufacturedSupplierCode",
-          sql.Int,
-          MANUFACTURED_SUPPLIER_CODE,
-        )
-        .input(
-          "manufacturingType",
-          sql.VarChar(20),
-          MANUFACTURING_TYPE,
-        )
-        .query(`
+        .input("manufacturedSupplierCode", sql.Int, MANUFACTURED_SUPPLIER_CODE)
+        .input("manufacturingType", sql.VarChar(20), MANUFACTURING_TYPE).query(`
           ;WITH SelectedExchange AS (
             SELECT TOP (1)
               Id,
@@ -479,8 +471,7 @@ class DailyExchangeExportController {
       // فقد يكون أول صف من منتجات التصنيع وأسعاره NULL.
       const exchangeSummaryResult = await pool
         .request()
-        .input("exchangeDate", sql.Date, exchangeDate)
-        .query(`
+        .input("exchangeDate", sql.Date, exchangeDate).query(`
           SELECT TOP (1)
             CONVERT(CHAR(10), ExchangeDate, 23) AS ExchangeDate,
             WhitePrice,
@@ -507,14 +498,12 @@ class DailyExchangeExportController {
       --------------------------------------------------------- */
       const rows = result.recordset.map((item) => {
         const cost =
-          item.CalculatedCost === null ||
-          item.CalculatedCost === undefined
+          item.CalculatedCost === null || item.CalculatedCost === undefined
             ? null
             : Number(item.CalculatedCost);
 
         const additionalAmount =
-          item.AdditionalAmount === null ||
-          item.AdditionalAmount === undefined
+          item.AdditionalAmount === null || item.AdditionalAmount === undefined
             ? null
             : Number(item.AdditionalAmount);
 
@@ -530,10 +519,7 @@ class DailyExchangeExportController {
               ? null
               : Number(item.Factor),
           item.FactorSource === "DIRECT" ? "—" : additionalAmount,
-          getCalculationMethodLabel(
-            item.CalculationMethod,
-            item.FactorSource,
-          ),
+          getCalculationMethodLabel(item.CalculationMethod, item.FactorSource),
           roundCostUp(cost),
         ];
 
@@ -548,9 +534,7 @@ class DailyExchangeExportController {
           const sellingPrice =
             cost === null || margin === null
               ? null
-              : roundSellingPriceUp(
-                  cost * (1 + margin / 100),
-                );
+              : roundSellingPriceUp(cost * (1 + margin / 100));
 
           row.push(margin, sellingPrice);
         }
@@ -565,36 +549,41 @@ class DailyExchangeExportController {
       const sheet = workbook.sheet(0).name("تنفيذ البيع");
 
       const baseColumnCount = 9;
-      const totalColumns =
-        baseColumnCount + SELLING_CATEGORIES.length * 2;
+      const totalColumns = baseColumnCount + SELLING_CATEGORIES.length * 2;
       const firstDataRow = 5;
       const lastDataRow = firstDataRow + rows.length - 1;
 
       // بيانات التقرير أعلى الجدول
       sheet.cell("A1").value("تاريخ التنفيذ");
-      sheet.cell("B1").value(
-        exchangeSummary?.ExchangeDate
-          ? String(exchangeSummary.ExchangeDate).slice(0, 10)
-          : exchangeDate,
-      );
+      sheet
+        .cell("B1")
+        .value(
+          exchangeSummary?.ExchangeDate
+            ? String(exchangeSummary.ExchangeDate).slice(0, 10)
+            : exchangeDate,
+        );
 
       sheet.cell("D1").value("البورصة بلدي");
-      sheet.cell("E1").value(
-        !exchangeSummary ||
-        exchangeSummary.BaladiPrice === null ||
-        exchangeSummary.BaladiPrice === undefined
-          ? ""
-          : Number(exchangeSummary.BaladiPrice),
-      );
+      sheet
+        .cell("E1")
+        .value(
+          !exchangeSummary ||
+            exchangeSummary.BaladiPrice === null ||
+            exchangeSummary.BaladiPrice === undefined
+            ? ""
+            : Number(exchangeSummary.BaladiPrice),
+        );
 
       sheet.cell("G1").value("البورصة أبيض");
-      sheet.cell("H1").value(
-        !exchangeSummary ||
-        exchangeSummary.WhitePrice === null ||
-        exchangeSummary.WhitePrice === undefined
-          ? ""
-          : Number(exchangeSummary.WhitePrice),
-      );
+      sheet
+        .cell("H1")
+        .value(
+          !exchangeSummary ||
+            exchangeSummary.WhitePrice === null ||
+            exchangeSummary.WhitePrice === undefined
+            ? ""
+            : Number(exchangeSummary.WhitePrice),
+        );
 
       sheet.range("A1:H1").style({
         bold: true,
@@ -659,9 +648,7 @@ class DailyExchangeExportController {
         const marginColumn = baseColumnCount + 1 + index * 2;
         const sellingColumn = marginColumn + 1;
 
-        sheet
-          .range(3, marginColumn, 3, sellingColumn)
-          .merged(true);
+        sheet.range(3, marginColumn, 3, sellingColumn).merged(true);
 
         sheet.cell(3, marginColumn).value(category.name);
         sheet.cell(4, marginColumn).value("هامش الربح %");
@@ -692,13 +679,11 @@ class DailyExchangeExportController {
 
       // تنسيق بيانات الأصناف
       if (rows.length) {
-        sheet
-          .range(firstDataRow, 1, lastDataRow, totalColumns)
-          .style({
-            horizontalAlignment: "center",
-            verticalAlignment: "center",
-            wrapText: true,
-          });
+        sheet.range(firstDataRow, 1, lastDataRow, totalColumns).style({
+          horizontalAlignment: "center",
+          verticalAlignment: "center",
+          wrapText: true,
+        });
 
         // تنسيق المعامل والتكلفة المضافة
         sheet
@@ -706,12 +691,10 @@ class DailyExchangeExportController {
           .style("numberFormat", "0.000");
 
         // التكلفة المعروضة بعد التقريب لأعلى
-        sheet
-          .range(firstDataRow, 9, lastDataRow, 9)
-          .style({
-            numberFormat: "0",
-            bold: true,
-          });
+        sheet.range(firstDataRow, 9, lastDataRow, 9).style({
+          numberFormat: "0.000",
+          bold: true,
+        });
 
         // تنسيق الهوامش وأسعار البيع
         SELLING_CATEGORIES.forEach((category, index) => {
@@ -719,34 +702,22 @@ class DailyExchangeExportController {
           const sellingColumn = marginColumn + 1;
 
           sheet
-            .range(
-              firstDataRow,
-              marginColumn,
-              lastDataRow,
-              marginColumn,
-            )
+            .range(firstDataRow, marginColumn, lastDataRow, marginColumn)
             .style("numberFormat", '0.00"%"');
 
           // سعر البيع جنيه صحيح بدون كسور
           sheet
-            .range(
-              firstDataRow,
-              sellingColumn,
-              lastDataRow,
-              sellingColumn,
-            )
-            .style("numberFormat", "0");
+            .range(firstDataRow, sellingColumn, lastDataRow, sellingColumn)
+            .style("numberFormat", "0.000");
         });
 
         // الحدود
-        sheet
-          .range(firstDataRow, 1, lastDataRow, totalColumns)
-          .style({
-            border: {
-              style: "thin",
-              color: "D9E2F3",
-            },
-          });
+        sheet.range(firstDataRow, 1, lastDataRow, totalColumns).style({
+          border: {
+            style: "thin",
+            color: "D9E2F3",
+          },
+        });
       }
 
       // ارتفاعات الصفوف
@@ -754,11 +725,7 @@ class DailyExchangeExportController {
       sheet.row(3).height(30);
       sheet.row(4).height(28);
 
-      for (
-        let row = firstDataRow;
-        row <= lastDataRow;
-        row += 1
-      ) {
+      for (let row = firstDataRow; row <= lastDataRow; row += 1) {
         sheet.row(row).height(25);
       }
 

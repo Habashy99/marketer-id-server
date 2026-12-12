@@ -8,6 +8,7 @@ const MANUFACTURED_SUPPLIER_NAME = "جملة ماركت & مصنعات";
 const MANUFACTURING_TYPE = "poultry";
 
 // تقريب التكلفة لأعلى جنيه صحيح.
+// الاحتفاظ بالتكلفة كما هي دون تقريب.
 const roundCostUp = (value) => {
   if (value === null || value === undefined) return null;
 
@@ -15,7 +16,7 @@ const roundCostUp = (value) => {
 
   if (!Number.isFinite(number)) return null;
 
-  return Math.ceil(number - 1e-10);
+  return number;
 };
 
 // تحويل تاريخ SQL إلى YYYY-MM-DD.
@@ -61,12 +62,7 @@ class DailyExchangeCostExportController {
           sql.NVarChar(200),
           MANUFACTURED_SUPPLIER_NAME,
         )
-        .input(
-          "manufacturingType",
-          sql.VarChar(20),
-          MANUFACTURING_TYPE,
-        )
-        .query(`
+        .input("manufacturingType", sql.VarChar(20), MANUFACTURING_TYPE).query(`
           /* ---------------------------------------------------------
              اختيار البورصة المطلوبة
 
@@ -629,7 +625,7 @@ class DailyExchangeCostExportController {
               ? "المعامل ثم الإضافة"
               : supplierData?.calculationMethod === "AMOUNT_THEN_FACTOR"
                 ? "الإضافة ثم المعامل"
-                : supplierData?.calculationMethod || null
+                : supplierData?.calculationMethod || null,
           );
         }
 
@@ -655,7 +651,8 @@ class DailyExchangeCostExportController {
 
       const supplierColumnsPerSupplier = 4;
       const totalColumns =
-        manufacturedColumn + supplierColumns.length * supplierColumnsPerSupplier;
+        manufacturedColumn +
+        supplierColumns.length * supplierColumnsPerSupplier;
 
       const lastDataRow = firstDataRow + rows.length - 1;
 
@@ -744,8 +741,7 @@ class DailyExchangeCostExportController {
         const costColumn =
           firstSupplierColumn + index * supplierColumnsPerSupplier;
 
-        const lastSupplierColumn =
-          costColumn + supplierColumnsPerSupplier - 1;
+        const lastSupplierColumn = costColumn + supplierColumnsPerSupplier - 1;
 
         sheet.range(3, costColumn, 3, lastSupplierColumn).merged(true);
 
@@ -816,7 +812,7 @@ class DailyExchangeCostExportController {
           manufacturedColumn,
         )
         .style({
-          numberFormat: "0",
+          numberFormat: "0.000",
           bold: true,
           fill: "E2F0D9",
         });
@@ -833,7 +829,7 @@ class DailyExchangeCostExportController {
         // التكلفة بعد التقريب لأعلى جنيه.
         sheet
           .range(firstDataRow, costColumn, lastDataRow, costColumn)
-          .style("numberFormat", "0");
+          .style("numberFormat", "0.000");
 
         // المعامل الأساسي.
         sheet
@@ -846,7 +842,7 @@ class DailyExchangeCostExportController {
             firstDataRow,
             additionalAmountColumn,
             lastDataRow,
-            additionalAmountColumn
+            additionalAmountColumn,
           )
           .style("numberFormat", "0.000");
 
@@ -856,7 +852,7 @@ class DailyExchangeCostExportController {
             firstDataRow,
             calculationMethodColumn,
             lastDataRow,
-            calculationMethodColumn
+            calculationMethodColumn,
           )
           .style({
             horizontalAlignment: "center",
