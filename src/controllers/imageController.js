@@ -138,12 +138,14 @@ export async function testNextcloudConnection() {
     return true;
 }
 
+
 export async function processImage(buffer) {
     if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
         throw new Error("Invalid image buffer.");
     }
 
     const maxWidth = Number(process.env.IMAGE_MAX_WIDTH) || 1200;
+    const maxHeight = Number(process.env.IMAGE_MAX_HEIGHT) || 1200;
     const quality = Number(process.env.IMAGE_WEBP_QUALITY) || 82;
 
     return sharp(buffer, {
@@ -153,12 +155,16 @@ export async function processImage(buffer) {
         .rotate()
         .resize({
             width: maxWidth,
+            height: maxHeight,
+            fit: "inside",
             withoutEnlargement: true,
         })
-        .webp({ quality })
+        .webp({
+            quality,
+            effort: 5,
+        })
         .toBuffer();
 }
-
 export async function uploadCoordinatorImage(
     coordinatorCode,
     fieldName,

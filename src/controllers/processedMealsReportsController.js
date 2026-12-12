@@ -1,5 +1,5 @@
 import { retailPoolPromise, sql } from "../config/db.js";
-import PizzaManufacturingCostController from "./pizzaManufacturingCostController.js";
+import PizzaManufacturingCostController from "./processedMealsManufacturingCostController.js";
 import XlsxPopulate from "xlsx-populate";
 
 const CATEGORIES = [

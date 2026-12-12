@@ -1,6 +1,6 @@
 import express from "express";
-import PizzaManufacturingCostController from "../controllers/pizzaManufacturingCostController.js";
-import PizzaDailyExchangeCostExportController from "../controllers/pizzaDailyExchangeCostExportController.js";
+import PizzaManufacturingCostController from "../controllers/processedMealsManufacturingCostController.js";
+import PizzaDailyExchangeCostExportController from "../controllers/processedMealsDailyExchangeCostExportController.js";
 import authMiddleware from "../middlewares/auth.js";
 
 const router = express.Router();

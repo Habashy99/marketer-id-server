@@ -1,6 +1,6 @@
 import express from "express";
-import pizzaSellingPricesController from "../controllers/pizzaSellingPricesController.js";
-import pizzaSellingExecutionController from "../controllers/pizzaSellingExecutionController.js";
+import pizzaSellingPricesController from "../controllers/processedMealsSellingPricesController.js";
+import pizzaSellingExecutionController from "../controllers/processedMealsSellingExecutionController.js";
 import authMiddleware from "../middlewares/auth.js";
 
 const router = express.Router();
