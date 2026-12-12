@@ -5,7 +5,7 @@ import XlsxPopulate from "xlsx-populate";
 const MANUFACTURED_SUPPLIER_NAME = "جملة ماركت & مصنعات";
 const MANUFACTURING_TYPE = "pizza";
 
-class PizzaDailyExchangeCostExportController {
+class processedMealsManagementDailyExchangeCostExportController {
   static async exportExcel(req, res) {
     try {
       // التاريخ يُستخدم للعرض داخل ملف Excel فقط
@@ -20,7 +20,7 @@ class PizzaDailyExchangeCostExportController {
 
       const pool = await retailPoolPromise;
 
-      // جلب جميع منتجات البيتزا المصنعة
+      // جلب جميع منتجات الالمنتجات المصنعه المصنعة
       // مع آخر تكلفة مسجلة لكل منتج
       const result = await pool
         .request()
@@ -75,13 +75,13 @@ class PizzaDailyExchangeCostExportController {
       if (!products.length) {
         return res.status(404).json({
           success: false,
-          message: "لا توجد منتجات بيتزا مصنعة لها تكلفة مسجلة",
+          message: "لا توجد منتجات المنتجات المصنعه مصنعة لها تكلفة مسجلة",
         });
       }
 
       // إنشاء ملف Excel
       const workbook = await XlsxPopulate.fromBlankAsync();
-      const sheet = workbook.sheet(0).name("تكلفة البيتزا");
+      const sheet = workbook.sheet(0).name("تكلفة الالمنتجات المصنعه");
 
       const firstDataRow = 5;
       const lastDataRow = firstDataRow + products.length - 1;
@@ -252,23 +252,23 @@ class PizzaDailyExchangeCostExportController {
 
       res.setHeader(
         "Content-Disposition",
-        `attachment; filename="pizza-daily-exchange-cost-${requestedDate}.xlsx"`
+        `attachment; filename="processedMeals-daily-exchange-cost-${requestedDate}.xlsx"`
       );
 
       return res.send(Buffer.from(buffer));
 
     } catch (error) {
       console.error(
-        "Pizza daily exchange cost Excel export error:",
+        "processedMeals daily exchange cost Excel export error:",
         error
       );
 
       return res.status(500).json({
         success: false,
-        message: "حدث خطأ أثناء تنفيذ تكلفة البيتزا وتصدير ملف Excel",
+        message: "حدث خطأ أثناء تنفيذ تكلفة الالمنتجات المصنعه وتصدير ملف Excel",
       });
     }
   }
 }
 
-export default PizzaDailyExchangeCostExportController;
+export default processedMealsManagementDailyExchangeCostExportController;

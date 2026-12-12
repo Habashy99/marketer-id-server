@@ -1,5 +1,5 @@
 import { retailPoolPromise, sql } from "../config/db.js";
-import PizzaManufacturingCostController from "./processedMealsManufacturingCostController.js";
+import processedMealsManufacturingCostController from "./processedMealsManufacturingCostController.js";
 import XlsxPopulate from "xlsx-populate";
 
 const CATEGORIES = [
@@ -210,22 +210,22 @@ const calculateProduct = (product, shared, priceMap, date) => {
   };
 };
 
-class PizzaReportsController {
+class processedMealsManagementReportsController {
   static async getReport(req, res) {
     try {
       const date = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.date || "")) ? String(req.query.date) : today();
       const pool = await retailPoolPromise;
 
       const sharedCapture = captureJson();
-      await PizzaManufacturingCostController.getSharedData(req, sharedCapture.response);
+      await processedMealsManufacturingCostController.getSharedData(req, sharedCapture.response);
       const sharedResponse = sharedCapture.get();
       if (!sharedResponse?.success) throw new Error(sharedResponse?.message || "تعذر تحميل بيانات الموردين والبورصة");
       const shared = sharedResponse.data || {};
 
       const productsCapture = captureJson();
-      await PizzaManufacturingCostController.getManufacturedProducts(req, productsCapture.response);
+      await processedMealsManufacturingCostController.getManufacturedProducts(req, productsCapture.response);
       const productsResponse = productsCapture.get();
-      if (!productsResponse?.success) throw new Error(productsResponse?.message || "تعذر تحميل منتجات البيتزا");
+      if (!productsResponse?.success) throw new Error(productsResponse?.message || "تعذر تحميل منتجات الالمنتجات المصنعه");
       const products = Array.isArray(productsResponse.products) ? productsResponse.products : [];
 
       const allIngredients = products.flatMap((product) => product.ingredients || []);
@@ -312,8 +312,8 @@ class PizzaReportsController {
 
       return res.json({ success: true, date, categories: CATEGORIES, thresholdDefault: 10, count: reportProducts.length, products: reportProducts });
     } catch (error) {
-      console.error("Pizza reports error:", error);
-      return res.status(500).json({ success: false, message: "حدث خطأ أثناء تجهيز تقرير تكاليف البيتزا", ...(process.env.NODE_ENV !== "production" ? { error: error.message } : {}) });
+      console.error("processedMeals reports error:", error);
+      return res.status(500).json({ success: false, message: "حدث خطأ أثناء تجهيز تقرير تكاليف الالمنتجات المصنعه", ...(process.env.NODE_ENV !== "production" ? { error: error.message } : {}) });
     }
   }
 
@@ -332,7 +332,7 @@ class PizzaReportsController {
         },
       };
 
-      await PizzaReportsController.getReport(req, captureResponse);
+      await processedMealsManagementReportsController.getReport(req, captureResponse);
 
       if (!reportPayload?.success) {
         return res.status(500).json({
@@ -359,7 +359,7 @@ class PizzaReportsController {
 
       const workbook = await XlsxPopulate.fromBlankAsync();
       const sheet = workbook.sheet(0);
-      sheet.name("تقرير تكاليف البيتزا");
+      sheet.name("تقرير تكاليف الالمنتجات المصنعه");
 
       const headers = [
         "اسم المنتج",
@@ -387,7 +387,7 @@ class PizzaReportsController {
 
       // العنوان الرئيسي.
       sheet.range(`A1:${lastColumnName}1`).merged(true);
-      sheet.cell("A1").value("تقرير تكاليف منتجات البيتزا");
+      sheet.cell("A1").value("تقرير تكاليف منتجات الالمنتجات المصنعه");
       sheet.cell("A1").style({
         bold: true,
         fontSize: 18,
@@ -565,16 +565,16 @@ class PizzaReportsController {
       );
       res.setHeader(
         "Content-Disposition",
-        `attachment; filename="Pizza-Cost-Report-${date}.xlsx"`
+        `attachment; filename="processedMeals-Cost-Report-${date}.xlsx"`
       );
       res.setHeader("Content-Length", buffer.byteLength);
 
       return res.send(buffer);
     } catch (error) {
-      console.error("Pizza reports Excel export error:", error);
+      console.error("processedMeals reports Excel export error:", error);
       return res.status(500).json({
         success: false,
-        message: "حدث خطأ أثناء تصدير تقرير تكاليف البيتزا إلى Excel",
+        message: "حدث خطأ أثناء تصدير تقرير تكاليف الالمنتجات المصنعه إلى Excel",
         ...(process.env.NODE_ENV !== "production"
           ? { error: error.message }
           : {}),
@@ -584,4 +584,4 @@ class PizzaReportsController {
 
 }
 
-export default PizzaReportsController;
+export default processedMealsManagementReportsController;

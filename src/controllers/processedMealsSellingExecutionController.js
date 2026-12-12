@@ -11,7 +11,7 @@ const SELLING_CATEGORIES = [
   "أسيوط",
 ];
 
-const pizzaSellingExecutionController = {
+const processedMealsManagementSellingExecutionController = {
   async exportExcel(req, res) {
     try {
       const requestedDate = String(req.query.date || "").trim();
@@ -25,7 +25,7 @@ const pizzaSellingExecutionController = {
 
       const pool = await retailPoolPromise;
 
-      // مصنعات البيتزا فقط، وتكلفة التصنيع المسجلة حتى التاريخ المختار.
+      // مصنعات الالمنتجات المصنعه فقط، وتكلفة التصنيع المسجلة حتى التاريخ المختار.
       const productsResult = await pool
         .request()
         .input("AsOfDate", sql.Date, requestedDate).query(`
@@ -74,7 +74,7 @@ const pizzaSellingExecutionController = {
         return res.status(404).json({
           success: false,
           message:
-            "لا توجد مصنعات بيتزا لها تكلفة تصنيع مسجلة في التاريخ المحدد.",
+            "لا توجد مصنعات المنتجات المصنعه لها تكلفة تصنيع مسجلة في التاريخ المحدد.",
         });
       }
 
@@ -158,7 +158,7 @@ const pizzaSellingExecutionController = {
       });
 
       const workbook = await XlsxPopulate.fromBlankAsync();
-      const sheet = workbook.sheet(0).name("تنفيذ بيع البيتزا");
+      const sheet = workbook.sheet(0).name("تنفيذ بيع الالمنتجات المصنعه");
 
       // بيانات التقرير.
       sheet.cell("A1").value("تاريخ تنفيذ البيع");
@@ -294,16 +294,16 @@ const pizzaSellingExecutionController = {
       );
       res.setHeader(
         "Content-Disposition",
-        `attachment; filename="pizza-selling-execution-${requestedDate}.xlsx"`,
+        `attachment; filename="processedMeals-selling-execution-${requestedDate}.xlsx"`,
       );
 
       return res.send(Buffer.from(buffer));
     } catch (error) {
-      console.error("[PizzaSellingPrices] Execute sale export error:", error);
+      console.error("[ProcessedMealsSellingPrices] Execute sale export error:", error);
 
       return res.status(500).json({
         success: false,
-        message: "حدث خطأ أثناء تجهيز ملف تنفيذ بيع البيتزا",
+        message: "حدث خطأ أثناء تجهيز ملف تنفيذ بيع الالمنتجات المصنعه",
         error:
           process.env.NODE_ENV === "development" ? error.message : undefined,
       });
@@ -311,4 +311,4 @@ const pizzaSellingExecutionController = {
   },
 };
 
-export default pizzaSellingExecutionController;
+export default processedMealsManagementSellingExecutionController;

@@ -1,22 +1,22 @@
 import express from "express";
-import pizzaSellingPricesController from "../controllers/processedMealsSellingPricesController.js";
-import pizzaSellingExecutionController from "../controllers/processedMealsSellingExecutionController.js";
+import processedMealsSellingPricesController from "../controllers/processedMealsSellingPricesController.js";
+import processedMealsSellingExecutionController from "../controllers/processedMealsSellingExecutionController.js";
 import authMiddleware from "../middlewares/auth.js";
 
 const router = express.Router();
 
 router.use(authMiddleware);
 
-router.get("/categories", pizzaSellingPricesController.getCategories);
-router.get("/products", pizzaSellingPricesController.getProducts);
-router.get("/costs", pizzaSellingPricesController.getProductCosts);
-router.get("/margins", pizzaSellingPricesController.getMargins);
-router.post("/margins", pizzaSellingPricesController.createMargins);
-router.put("/margins/:id", pizzaSellingPricesController.updateMargin);
-router.delete("/margins/:id", pizzaSellingPricesController.deleteMargin);
-router.get("/history", pizzaSellingPricesController.getMarginHistory);
+router.get("/categories", processedMealsSellingPricesController.getCategories);
+router.get("/products", processedMealsSellingPricesController.getProducts);
+router.get("/costs", processedMealsSellingPricesController.getProductCosts);
+router.get("/margins", processedMealsSellingPricesController.getMargins);
+router.post("/margins", processedMealsSellingPricesController.createMargins);
+router.put("/margins/:id", processedMealsSellingPricesController.updateMargin);
+router.delete("/margins/:id", processedMealsSellingPricesController.deleteMargin);
+router.get("/history", processedMealsSellingPricesController.getMarginHistory);
 
-// تنفيذ بيع البيتزا في Controller منفصل.
-router.get("/execute-sale/export", pizzaSellingExecutionController.exportExcel);
+// تنفيذ بيع الالمنتجات المصنعه في Controller منفصل.
+router.get("/execute-sale/export", processedMealsSellingExecutionController.exportExcel);
 
 export default router;

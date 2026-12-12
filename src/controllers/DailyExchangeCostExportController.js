@@ -412,7 +412,7 @@ class DailyExchangeCostExportController {
               AND cp.IsActive = 1
               AND latestCost.UnitCost IS NOT NULL
 
-              -- استبعاد البيتزا وأي نوع تصنيع آخر.
+              -- استبعاد الالمنتجات المصنعه وأي نوع تصنيع آخر.
               AND EXISTS (
                 SELECT 1
 

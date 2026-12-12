@@ -108,7 +108,7 @@ const getCreatedBy = (req) => {
 };
 
 const sendError = (res, error, message) => {
-  console.error(`[PizzaSellingPrices] ${message}`, error);
+  console.error(`[processedMealsSellingPrices] ${message}`, error);
 
   return res.status(500).json({
     success: false,
@@ -284,7 +284,7 @@ const sellingPricesController = {
       const asOfDate = getAsOfDate(req);
 
       /*
-       * البيتزا تعتمد على تكلفة التصنيع المسجلة في ProductCurrentCosts فقط.
+       * الالمنتجات المصنعه تعتمد على تكلفة التصنيع المسجلة في ProductCurrentCosts فقط.
        * لا يتم جلب أسعار البورصة أو الموردين أو المعامل أو أي تكلفة إضافية.
        */
       const result = await pool
@@ -361,7 +361,7 @@ const sellingPricesController = {
           productCategory: row.productCategory,
           baseUnit: row.baseUnit,
 
-          // لا توجد بيانات بورصة أو موردين في تسعير البيتزا.
+          // لا توجد بيانات بورصة أو موردين في تسعير الالمنتجات المصنعه.
           exchange: null,
           suppliers: [],
           highestSupplier: null,
