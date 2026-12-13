@@ -110,6 +110,12 @@ const normalizeIngredient = (item = {}) => {
 
     supplierId: toNullableNumber(item.supplierId),
 
+    // نوع السعر الخاص بكل خامة: sale أو cost فقط.
+    // لا نفترض نوعًا بديلًا إذا كانت القيمة غير محددة.
+    priceType: ["sale", "cost"].includes(toText(item.priceType).toLowerCase())
+      ? toText(item.priceType).toLowerCase()
+      : null,
+
     // بيانات الكمية والتكلفة
     quantity: toNumber(item.quantity),
     unit: toText(item.unit || "KG").slice(0, 20),
@@ -501,6 +507,7 @@ const getRecipeIngredients = async (managementPool, retailPool, recipeId) => {
           ri.PackageSize AS packageSize,
           ri.PackageUnit AS packageUnit,
           ri.UnitPrice AS unitPrice,
+          ri.PriceType AS priceType,
           ri.PieceMode AS pieceMode,
           ri.PackagePieces AS packagePieces,
           ri.PieceWeight AS pieceWeight,
@@ -598,6 +605,10 @@ const getRecipeIngredients = async (managementPool, retailPool, recipeId) => {
       supplierId: toNullableNumber(item.supplierId),
       supplierName: getSupplierName(supplierNames, item.supplierId),
 
+      priceType: ["sale", "cost"].includes(toText(item.priceType).toLowerCase())
+        ? toText(item.priceType).toLowerCase()
+        : null,
+
       // نقرأ التكلفة المحفوظة في الوصفة أولًا،
       // ونستخدم آخر Snapshot كقيمة احتياطية.
       unitPrice: toNumber(item.unitPrice ?? snapshot.unitPrice),
@@ -691,6 +702,7 @@ const getRecipeIngredientsBatch = async (
         ri.PackageSize AS packageSize,
         ri.PackageUnit AS packageUnit,
         ri.UnitPrice AS unitPrice,
+        ri.PriceType AS priceType,
         ri.PieceMode AS pieceMode,
         ri.PackagePieces AS packagePieces,
         ri.PieceWeight AS pieceWeight,
@@ -807,6 +819,10 @@ const getRecipeIngredientsBatch = async (
       supplierId: toNullableNumber(item.supplierId),
       supplierName: getSupplierName(supplierNames, item.supplierId),
 
+      priceType: ["sale", "cost"].includes(toText(item.priceType).toLowerCase())
+        ? toText(item.priceType).toLowerCase()
+        : null,
+
       unitPrice: toNumber(item.unitPrice ?? snapshot.unitPrice),
 
       totalCost: toNumber(item.totalCost ?? snapshot.totalCost),
@@ -843,6 +859,168 @@ const getRecipeIngredientsBatch = async (
           : exchangeType === "WHITE"
             ? "أبيض"
             : "",
+    });
+  }
+
+  return output;
+};
+
+/* -------------------------------------------------------------------------- */
+/* Batch Recipe Details For Manufacturing Cost Report                        */
+/* -------------------------------------------------------------------------- */
+
+const getRecipeIngredientsBatchForReport = async (
+  managementPool,
+  retailPool,
+  recipeIds = [],
+) => {
+  const ids = [
+    ...new Set(
+      recipeIds.map(Number).filter((id) => Number.isInteger(id) && id > 0),
+    ),
+  ];
+
+  const output = new Map(ids.map((id) => [id, []]));
+  if (!ids.length) return output;
+
+  const request = managementPool.request();
+  const recipeParams = ids.map((id, index) => {
+    request.input(`reportRecipe${index}`, sql.BigInt, id);
+    return `@reportRecipe${index}`;
+  });
+
+  const snapshotRequest = managementPool.request();
+  const snapshotParams = ids.map((id, index) => {
+    snapshotRequest.input(`reportSnapshotRecipe${index}`, sql.BigInt, id);
+    return `@reportSnapshotRecipe${index}`;
+  });
+
+  const [ingredientsResult, snapshotsResult] = await Promise.all([
+    request.query(`
+      SELECT
+        ri.RecipeId AS recipeId,
+        ri.Id AS id,
+        ri.ComponentProductId AS costProductId,
+        ri.Quantity AS quantity,
+        ri.Unit AS unit,
+        ri.SupplierId AS supplierId,
+        ri.SortOrder AS sortOrder,
+        ri.Notes AS notes,
+        ri.CalculationType AS calculationType,
+        ri.PackageSize AS packageSize,
+        ri.PackageUnit AS packageUnit,
+        ri.UnitPrice AS unitPrice,
+        ri.PriceType AS priceType,
+        ri.PieceMode AS pieceMode,
+        ri.PackagePieces AS packagePieces,
+        ri.PieceWeight AS pieceWeight,
+        ri.PieceWeightUnit AS pieceWeightUnit,
+        ri.QuantityKg AS quantityKg,
+        ri.TotalCost AS totalCost,
+        ri.PriceSource AS priceSource,
+        ri.CostDate AS ingredientCostDate,
+        iu.itemean AS itemean,
+        iu.barcode AS barcode,
+        i.a_name AS name,
+        iu.unit AS baseUnit
+      FROM dbo.ProductRecipeItems ri
+      INNER JOIN dbo.CostProducts cp
+        ON cp.Id = ri.ComponentProductId
+      OUTER APPLY (
+        SELECT TOP (1)
+          itemUnit.itemean,
+          itemUnit.barcode,
+          itemUnit.unit
+        FROM dbo.sys_item_units itemUnit
+        WHERE NULLIF(LTRIM(RTRIM(CONVERT(VARCHAR(100), cp.Barcode))), '') IS NOT NULL
+          AND LTRIM(RTRIM(CONVERT(VARCHAR(100), itemUnit.barcode))) =
+              LTRIM(RTRIM(CONVERT(VARCHAR(100), cp.Barcode)))
+        ORDER BY itemUnit.unit
+      ) iu
+      LEFT JOIN dbo.sys_item i
+        ON i.itemean = iu.itemean
+      WHERE ri.RecipeId IN (${recipeParams.join(', ')})
+      ORDER BY ri.RecipeId, ri.SortOrder, ri.Id;
+    `),
+    snapshotRequest.query(`
+      ;WITH LatestHistory AS (
+        SELECT
+          h.Id,
+          h.RecipeId,
+          ROW_NUMBER() OVER (
+            PARTITION BY h.RecipeId
+            ORDER BY h.EffectiveDate DESC, h.Id DESC
+          ) AS rowNumber
+        FROM dbo.ProductCostHistory h
+        WHERE h.RecipeId IN (${snapshotParams.join(', ')})
+      )
+      SELECT
+        h.RecipeId AS recipeId,
+        ci.ComponentProductId AS costProductId,
+        ci.SupplierId AS supplierId,
+        ci.Unit AS unit,
+        ci.ComponentUnitCost AS unitPrice,
+        ci.TotalComponentCost AS totalCost
+      FROM LatestHistory h
+      INNER JOIN dbo.ProductCostCalculationItems ci
+        ON ci.ProductCostHistoryId = h.Id
+      WHERE h.rowNumber = 1;
+    `),
+  ]);
+
+  const snapshotsByRecipe = new Map();
+  for (const row of snapshotsResult.recordset || []) {
+    const recipeId = Number(row.recipeId);
+    if (!snapshotsByRecipe.has(recipeId)) snapshotsByRecipe.set(recipeId, new Map());
+    snapshotsByRecipe.get(recipeId).set(
+      `${row.costProductId}:${row.supplierId ?? ''}`,
+      row,
+    );
+  }
+
+  const supplierIds = [
+    ...new Set(
+      (ingredientsResult.recordset || [])
+        .map((row) => Number(row.supplierId))
+        .filter((id) => Number.isInteger(id) && id > 0),
+    ),
+  ];
+  const supplierNames = await getSupplierNames(retailPool, supplierIds);
+
+  for (const item of ingredientsResult.recordset || []) {
+    const recipeId = Number(item.recipeId);
+    const snapshot =
+      snapshotsByRecipe.get(recipeId)?.get(
+        `${item.costProductId}:${item.supplierId ?? ''}`,
+      ) || {};
+
+    output.get(recipeId).push({
+      ...item,
+      id: Number(item.id),
+      recipeId,
+      costProductId: Number(item.costProductId),
+      quantity: toNumber(item.quantity),
+      unit: item.unit || 'KG',
+      supplierId: toNullableNumber(item.supplierId),
+      supplierName: getSupplierName(supplierNames, item.supplierId),
+      priceType: ['sale', 'cost'].includes(toText(item.priceType).toLowerCase())
+        ? toText(item.priceType).toLowerCase()
+        : null,
+      unitPrice: toNumber(item.unitPrice ?? snapshot.unitPrice),
+      totalCost: toNumber(item.totalCost ?? snapshot.totalCost),
+      priceUnit: snapshot.unit || item.unit,
+      calculationType: item.calculationType ?? null,
+      packageSize: toNullableNumber(item.packageSize),
+      packageUnit: item.packageUnit ?? null,
+      pieceMode: item.pieceMode ?? null,
+      packagePieces: toNullableNumber(item.packagePieces),
+      pieceWeight: toNullableNumber(item.pieceWeight),
+      pieceWeightUnit: item.pieceWeightUnit ?? null,
+      quantityKg: toNullableNumber(item.quantityKg),
+      priceSource: item.priceSource || (item.supplierId ? 'SUPPLIER' : 'CATALOG'),
+      costDate: item.ingredientCostDate ? formatDate(item.ingredientCostDate) : null,
+      // هذا المسار خاص بالخامات العادية ولا يقرأ تصنيف الدواجن.
+      isPoultry: false,
     });
   }
 
@@ -1802,6 +1980,121 @@ class PizzaManufacturingCostController {
   }
 
   /* ------------------------------------------------------------------------ */
+  /* Manufactured Products For Cost Report                                    */
+  /* ------------------------------------------------------------------------ */
+
+  static async getManufacturedProductsForReport(req, res) {
+    try {
+      const pool = await getManagementPool();
+      const retailPool = await getRetailPool();
+
+      const result = await pool.request().query(`
+        SELECT
+          cp.Id AS id,
+          scaleInfo.scale_id AS productCode,
+          retailItem.itemean AS itemean,
+          retailItem.barcode AS barcode,
+          retailProduct.a_name AS name,
+          'MANUFACTURED' AS productCategory,
+          retailItem.unit AS baseUnit,
+          1 AS isActive,
+          recipe.Id AS recipeId,
+          recipe.VersionNumber AS versionNumber,
+          recipe.EffectiveDate AS costDate,
+          recipe.OutputQuantity AS totalQuantityKg,
+          recipe.OutputUnit AS outputUnit,
+          recipe.PackagingCostPerKg AS packagingCostPerKg,
+          currentCost.TotalCost AS totalCost,
+          currentCost.UnitCost AS costPerKg,
+          (
+            SELECT COUNT(*)
+            FROM dbo.ProductRecipeItems ri
+            WHERE ri.RecipeId = recipe.Id
+          ) AS ingredientCount
+        FROM dbo.ProductRecipes recipe
+        INNER JOIN dbo.CostProducts cp
+          ON cp.Id = recipe.ProductId
+        OUTER APPLY (
+          SELECT TOP (1)
+            iu.itemean,
+            iu.barcode,
+            iu.unit
+          FROM dbo.sys_item_units iu
+          WHERE NULLIF(LTRIM(RTRIM(CONVERT(VARCHAR(100), cp.Barcode))), '') IS NOT NULL
+            AND LTRIM(RTRIM(CONVERT(VARCHAR(100), iu.barcode))) =
+                LTRIM(RTRIM(CONVERT(VARCHAR(100), cp.Barcode)))
+          ORDER BY iu.unit
+        ) retailItem
+        LEFT JOIN dbo.sys_item retailProduct
+          ON retailProduct.itemean = retailItem.itemean
+        OUTER APPLY (
+          SELECT TOP (1) sc.scale_id
+          FROM dbo.sys_item_scales sc
+          WHERE sc.itemean = retailItem.itemean
+          ORDER BY sc.scale_id
+        ) scaleInfo
+        OUTER APPLY (
+          SELECT TOP (1)
+            c.TotalCost,
+            c.UnitCost,
+            c.EffectiveDate
+          FROM dbo.ProductCurrentCosts c
+          WHERE c.ProductId = cp.Id
+          ORDER BY c.EffectiveDate DESC, c.Id DESC
+        ) currentCost
+        WHERE recipe.ManufacturingType = 'pizza'
+          AND recipe.IsActive = 1
+          AND recipe.Id = (
+            SELECT TOP (1) latestRecipe.Id
+            FROM dbo.ProductRecipes latestRecipe
+            WHERE latestRecipe.ProductId = recipe.ProductId
+              AND latestRecipe.ManufacturingType = 'pizza'
+              AND latestRecipe.IsActive = 1
+            ORDER BY latestRecipe.VersionNumber DESC, latestRecipe.Id DESC
+          )
+        ORDER BY recipe.Id DESC;
+      `);
+
+      const rows = result.recordset || [];
+      const recipeIds = rows
+        .map((row) => Number(row.recipeId))
+        .filter((id) => Number.isInteger(id) && id > 0);
+
+      const ingredientsByRecipe = await getRecipeIngredientsBatchForReport(
+        pool,
+        retailPool,
+        recipeIds,
+      );
+
+      const products = rows.map((product) => {
+        const recipeId = Number(product.recipeId);
+        const ingredients = ingredientsByRecipe.get(recipeId) || [];
+        return {
+          ...product,
+          id: Number(product.id),
+          productCode: toText(product.productCode),
+          itemean: toText(product.itemean),
+          barcode: toText(product.barcode),
+          name: toText(product.name),
+          recipeId,
+          versionNumber: toNumber(product.versionNumber),
+          ingredients,
+          ingredientCount: ingredients.length,
+          totalCost: toNumber(product.totalCost),
+          costPerKg: toNumber(product.costPerKg),
+          totalQuantityKg: toNumber(product.totalQuantityKg),
+          packagingCostPerKg: toNumber(product.packagingCostPerKg),
+          costDate: formatDate(product.costDate),
+        };
+      });
+
+      return res.json({ success: true, count: products.length, products });
+    } catch (error) {
+      return sendError(res, error, 'حدث خطأ أثناء جلب منتجات تقرير تكلفة التصنيع');
+    }
+  }
+
+  /* ------------------------------------------------------------------------ */
   /* Get One Manufactured Product                                             */
   /* ------------------------------------------------------------------------ */
 
@@ -2300,6 +2593,7 @@ class PizzaManufacturingCostController {
         quantityKg: item.quantityKg ?? item.quantity_kg ?? null,
         totalCost: item.totalCost ?? item.total_cost ?? null,
         priceSource: item.priceSource ?? item.price_source ?? null,
+        priceType: item.priceType ?? item.price_type ?? null,
 
         costDate:
           item.costDate ?? item.ingredientCostDate ?? item.cost_date ?? null,
@@ -2803,6 +3097,8 @@ class PizzaManufacturingCostController {
         const quantityKg = nullableNumber(item.quantityKg);
         const ingredientTotalCost = nullableNumber(item.totalCost);
         const priceSource = nullableText(item.priceSource);
+        const rawPriceType = toText(item.priceType).toLowerCase();
+        const priceType = ["sale", "cost"].includes(rawPriceType) ? rawPriceType : null;
         const ingredientCostDate = toText(item.costDate || costDate);
         const isPoultry = nullableBoolean(item.isPoultry);
 
@@ -2826,6 +3122,7 @@ class PizzaManufacturingCostController {
           .input("quantityKg", sql.Decimal(18, 6), quantityKg)
           .input("totalCost", sql.Decimal(18, 6), ingredientTotalCost)
           .input("priceSource", sql.NVarChar(100), priceSource)
+          .input("priceType", sql.VarChar(10), priceType)
           .input("costDate", sql.Date, ingredientCostDate || null)
           .input("isPoultry", sql.Bit, isPoultry).query(`
           INSERT INTO dbo.ProductRecipeItems (
@@ -2847,6 +3144,7 @@ class PizzaManufacturingCostController {
             QuantityKg,
             TotalCost,
             PriceSource,
+            PriceType,
             CostDate,
             IsPoultry
           )
@@ -2869,6 +3167,7 @@ class PizzaManufacturingCostController {
             @quantityKg,
             @totalCost,
             @priceSource,
+            @priceType,
             @costDate,
             @isPoultry
           );
