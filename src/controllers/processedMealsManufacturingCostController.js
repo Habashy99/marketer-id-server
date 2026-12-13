@@ -1867,6 +1867,9 @@ class processedMealsManufacturingCostController {
           recipe.OutputQuantity AS totalQuantityKg,
           recipe.OutputUnit AS outputUnit,
           recipe.PackagingCostPerKg AS packagingCostPerKg,
+          recipe.ManufacturingType AS manufacturingType,
+          recipe.ServiceAmount AS serviceAmount,
+          recipe.TaxPercentage AS taxPercentage,
 
           currentCost.TotalCost AS totalCost,
           currentCost.UnitCost AS costPerKg,
@@ -1883,7 +1886,6 @@ class processedMealsManufacturingCostController {
           SELECT TOP (1) r.*
           FROM dbo.ProductRecipes r
           WHERE r.ProductId = cp.Id
-            AND r.ManufacturingType = 'pizza'
             AND r.IsActive = 1
           ORDER BY r.VersionNumber DESC, r.Id DESC
         ) recipe
@@ -1900,7 +1902,13 @@ class processedMealsManufacturingCostController {
 
         WHERE cp.ProductCategory = 'MANUFACTURED'
           AND cp.IsActive = 1
-          AND recipe.ManufacturingType = 'pizza'
+          AND NOT EXISTS (
+            SELECT 1
+            FROM dbo.ProductRecipes poultryRecipe
+            WHERE poultryRecipe.ProductId = cp.Id
+              AND poultryRecipe.IsActive = 1
+              AND LOWER(LTRIM(RTRIM(ISNULL(poultryRecipe.ManufacturingType, '')))) = 'poultry'
+          )
 
         ORDER BY
           cp.UpdatedAt DESC,
@@ -1958,6 +1966,9 @@ class processedMealsManufacturingCostController {
           costPerKg: toNumber(product.costPerKg),
           totalQuantityKg: toNumber(product.totalQuantityKg),
           packagingCostPerKg: toNumber(product.packagingCostPerKg),
+          manufacturingType: toText(product.manufacturingType),
+          serviceAmount: toNumber(product.serviceAmount),
+          taxPercentage: toNumber(product.taxPercentage),
 
           costDate: formatDate(product.costDate),
 
@@ -2004,6 +2015,9 @@ class processedMealsManufacturingCostController {
           recipe.OutputQuantity AS totalQuantityKg,
           recipe.OutputUnit AS outputUnit,
           recipe.PackagingCostPerKg AS packagingCostPerKg,
+          recipe.ManufacturingType AS manufacturingType,
+          recipe.ServiceAmount AS serviceAmount,
+          recipe.TaxPercentage AS taxPercentage,
           currentCost.TotalCost AS totalCost,
           currentCost.UnitCost AS costPerKg,
           (
@@ -2042,13 +2056,13 @@ class processedMealsManufacturingCostController {
           WHERE c.ProductId = cp.Id
           ORDER BY c.EffectiveDate DESC, c.Id DESC
         ) currentCost
-        WHERE recipe.ManufacturingType = 'pizza'
+        WHERE 1 = 1
           AND recipe.IsActive = 1
+          AND LOWER(LTRIM(RTRIM(ISNULL(recipe.ManufacturingType, '')))) <> 'poultry'
           AND recipe.Id = (
             SELECT TOP (1) latestRecipe.Id
             FROM dbo.ProductRecipes latestRecipe
             WHERE latestRecipe.ProductId = recipe.ProductId
-              AND latestRecipe.ManufacturingType = 'pizza'
               AND latestRecipe.IsActive = 1
             ORDER BY latestRecipe.VersionNumber DESC, latestRecipe.Id DESC
           )
@@ -2084,6 +2098,9 @@ class processedMealsManufacturingCostController {
           costPerKg: toNumber(product.costPerKg),
           totalQuantityKg: toNumber(product.totalQuantityKg),
           packagingCostPerKg: toNumber(product.packagingCostPerKg),
+          manufacturingType: toText(product.manufacturingType),
+          serviceAmount: toNumber(product.serviceAmount),
+          taxPercentage: toNumber(product.taxPercentage),
           costDate: formatDate(product.costDate),
         };
       });
@@ -2133,6 +2150,9 @@ class processedMealsManufacturingCostController {
             r.OutputQuantity AS totalQuantityKg,
             r.OutputUnit AS outputUnit,
             r.PackagingCostPerKg AS packagingCostPerKg,
+            r.ManufacturingType AS manufacturingType,
+            r.ServiceAmount AS serviceAmount,
+            r.TaxPercentage AS taxPercentage,
             r.Notes AS recipeNotes,
 
             c.TotalCost AS totalCost,
@@ -2144,7 +2164,6 @@ class processedMealsManufacturingCostController {
             SELECT TOP (1) *
             FROM dbo.ProductRecipes r
             WHERE r.ProductId = cp.Id
-              AND r.ManufacturingType = 'pizza'
               AND r.IsActive = 1
             ORDER BY r.VersionNumber DESC, r.Id DESC
           ) r
@@ -2165,7 +2184,6 @@ class processedMealsManufacturingCostController {
             AND EXISTS (
               SELECT 1 FROM dbo.ProductRecipes typeCheck
               WHERE typeCheck.ProductId = cp.Id
-                AND typeCheck.ManufacturingType = 'pizza'
             )
         `);
 
@@ -2265,6 +2283,9 @@ class processedMealsManufacturingCostController {
           costPerKg: toNumber(product.costPerKg),
           totalQuantityKg: toNumber(product.totalQuantityKg),
           packagingCostPerKg: toNumber(product.packagingCostPerKg),
+          manufacturingType: toText(product.manufacturingType),
+          serviceAmount: toNumber(product.serviceAmount),
+          taxPercentage: toNumber(product.taxPercentage),
 
           ingredients,
           ingredientCount: ingredients.length,
@@ -2467,6 +2488,9 @@ class processedMealsManufacturingCostController {
       /* Packaging Cost                                                         */
       /* ====================================================================== */
 
+      const manufacturingType = toText(body.manufacturingType) || "pizza";
+      const serviceAmount = Number(body.serviceAmount ?? 0);
+      const taxPercentage = Number(body.taxPercentage ?? 0);
       const packagingCostPerKg = Number(body.packagingCostPerKg ?? 0);
 
       if (!Number.isFinite(packagingCostPerKg) || packagingCostPerKg < 0) {
@@ -2474,6 +2498,13 @@ class processedMealsManufacturingCostController {
           success: false,
           message: "تكلفة التعبئة لكل كيلو يجب أن تكون رقمًا صحيحًا غير سالب",
         });
+      }
+
+      if (!Number.isFinite(serviceAmount) || serviceAmount < 0) {
+        return res.status(400).json({ success: false, message: "مبلغ الخدمة يجب أن يكون رقمًا غير سالب" });
+      }
+      if (!Number.isFinite(taxPercentage) || taxPercentage < 0) {
+        return res.status(400).json({ success: false, message: "نسبة الضريبة يجب أن تكون رقمًا غير سالب" });
       }
 
       /* ====================================================================== */
@@ -2807,7 +2838,6 @@ class processedMealsManufacturingCostController {
             AND EXISTS (
               SELECT 1 FROM dbo.ProductRecipes typeCheck
               WHERE typeCheck.ProductId = dbo.CostProducts.Id
-                AND typeCheck.ManufacturingType = 'pizza'
             );
         `);
 
@@ -2937,14 +2967,15 @@ class processedMealsManufacturingCostController {
 
       const previousRecipeResult = await transaction
         .request()
-        .input("productId", sql.BigInt, productId).query(`
+        .input("productId", sql.BigInt, productId)
+        .input("manufacturingType", sql.NVarChar(100), manufacturingType).query(`
         SELECT TOP (1)
           Id,
           VersionNumber,
           IsActive
         FROM dbo.ProductRecipes WITH (UPDLOCK, HOLDLOCK)
         WHERE ProductId = @productId
-          AND ManufacturingType = 'pizza'
+          AND ManufacturingType = @manufacturingType
         ORDER BY
           CASE WHEN IsActive = 1 THEN 0 ELSE 1 END,
           VersionNumber DESC,
@@ -3009,6 +3040,9 @@ class processedMealsManufacturingCostController {
           .input("outputQuantity", sql.Decimal(18, 3), totalQuantity)
           .input("outputUnit", sql.VarChar(20), body.outputUnit || "KG")
           .input("packagingCostPerKg", sql.Decimal(18, 6), packagingCostPerKg)
+          .input("manufacturingType", sql.NVarChar(100), manufacturingType)
+          .input("serviceAmount", sql.Decimal(18, 2), serviceAmount)
+          .input("taxPercentage", sql.Decimal(9, 4), taxPercentage)
           .input("notes", sql.NVarChar(1000), body.notes || null).query(`
           UPDATE dbo.ProductRecipes
           SET
@@ -3016,10 +3050,12 @@ class processedMealsManufacturingCostController {
             OutputQuantity = @outputQuantity,
             OutputUnit = @outputUnit,
             PackagingCostPerKg = @packagingCostPerKg,
+            ManufacturingType = @manufacturingType,
+            ServiceAmount = @serviceAmount,
+            TaxPercentage = @taxPercentage,
             Notes = @notes,
             IsActive = 1
-          WHERE Id = @recipeId
-            AND ManufacturingType = 'pizza';
+          WHERE Id = @recipeId;
         `);
 
         await transaction
@@ -3029,7 +3065,6 @@ class processedMealsManufacturingCostController {
           UPDATE dbo.ProductRecipes
           SET IsActive = 0
           WHERE ProductId = @productId
-            AND ManufacturingType = 'pizza'
             AND Id <> @recipeId
             AND IsActive = 1;
         `);
@@ -3048,6 +3083,9 @@ class processedMealsManufacturingCostController {
           .input("outputQuantity", sql.Decimal(18, 3), totalQuantity)
           .input("outputUnit", sql.VarChar(20), body.outputUnit || "KG")
           .input("packagingCostPerKg", sql.Decimal(18, 6), packagingCostPerKg)
+          .input("manufacturingType", sql.NVarChar(100), manufacturingType)
+          .input("serviceAmount", sql.Decimal(18, 2), serviceAmount)
+          .input("taxPercentage", sql.Decimal(9, 4), taxPercentage)
           .input("notes", sql.NVarChar(1000), body.notes || null)
           .input("createdBy", sql.Int, getUserId(req)).query(`
           INSERT INTO dbo.ProductRecipes (
@@ -3058,6 +3096,8 @@ class processedMealsManufacturingCostController {
             OutputQuantity,
             OutputUnit,
             PackagingCostPerKg,
+            ServiceAmount,
+            TaxPercentage,
             IsActive,
             Notes,
             CreatedBy
@@ -3065,12 +3105,14 @@ class processedMealsManufacturingCostController {
           OUTPUT INSERTED.Id
           VALUES (
             @productId,
-            'pizza',
+            @manufacturingType,
             @version,
             @effectiveDate,
             @outputQuantity,
             @outputUnit,
             @packagingCostPerKg,
+            @serviceAmount,
+            @taxPercentage,
             1,
             @notes,
             @createdBy
@@ -3371,6 +3413,9 @@ class processedMealsManufacturingCostController {
           totalCost,
           costPerKg: unitCost,
           packagingCostPerKg,
+          manufacturingType,
+          serviceAmount,
+          taxPercentage,
 
           ingredientCount: ingredients.length,
           ingredientsCount: ingredients.length,
@@ -3454,7 +3499,6 @@ class processedMealsManufacturingCostController {
             AND EXISTS (
               SELECT 1 FROM dbo.ProductRecipes typeCheck
               WHERE typeCheck.ProductId = dbo.CostProducts.Id
-                AND typeCheck.ManufacturingType = 'pizza'
             );
         `);
 
@@ -3534,8 +3578,7 @@ class processedMealsManufacturingCostController {
           FROM dbo.ProductRecipeItems ri
           INNER JOIN dbo.ProductRecipes r
             ON r.Id = ri.RecipeId
-          WHERE r.ProductId = @id
-            AND r.ManufacturingType = 'pizza';
+          WHERE r.ProductId = @id;
         `);
 
         /* ------------------------------------------------------------ */
@@ -3544,8 +3587,7 @@ class processedMealsManufacturingCostController {
 
         await new sql.Request(tx).input("id", sql.BigInt, id).query(`
           DELETE FROM dbo.ProductRecipes
-          WHERE ProductId = @id
-            AND ManufacturingType = 'pizza';
+          WHERE ProductId = @id;
         `);
 
         /* ------------------------------------------------------------ */
@@ -3635,7 +3677,6 @@ class processedMealsManufacturingCostController {
             AND EXISTS (
               SELECT 1 FROM dbo.ProductRecipes typeCheck
               WHERE typeCheck.ProductId = dbo.CostProducts.Id
-                AND typeCheck.ManufacturingType = 'pizza'
             );
 
           SELECT @@ROWCOUNT AS affectedRows;
