@@ -1,4 +1,3 @@
-
 import express from "express";
 
 import authMiddleware from "../middlewares/auth.js";
@@ -22,6 +21,8 @@ import {
   getSecurityCoordinators,
   importSecurityCoordinators,
   updateCoordinatorSecurity,
+  createSecurityIncident,
+  createSecurityPermit,
 } from "../controllers/securityController.js";
 
 const router = express.Router();
@@ -46,11 +47,7 @@ router.get(
 /* Coordinator Security Review                                                */
 /* -------------------------------------------------------------------------- */
 
-router.get(
-  "/coordinators",
-  requirePermission(35),
-  getSecurityCoordinators,
-);
+router.get("/coordinators", requirePermission(35), getSecurityCoordinators);
 
 router.post(
   "/import-coordinators",
@@ -58,21 +55,13 @@ router.post(
   importSecurityCoordinators,
 );
 
-router.put(
-  "/coordinators/:nationalId",
-  requirePermission(36),
-  updateCoordinatorSecurity,
-);
+router.put("/:id", requirePermission(36), updateSecurityRecord);
 
 /* -------------------------------------------------------------------------- */
 /* Security Records                                                           */
 /* -------------------------------------------------------------------------- */
 
-router.get(
-  "/",
-  requirePermission(35),
-  getSecurityRecords,
-);
+router.get("/", requirePermission(35), getSecurityRecords);
 
 router.get(
   "/national-id/:nationalId",
@@ -80,11 +69,7 @@ router.get(
   getSecurityByNationalId,
 );
 
-router.post(
-  "/",
-  requirePermission(34),
-  createSecurityRecord,
-);
+router.post("/", requirePermission(34), createSecurityRecord);
 
 /* -------------------------------------------------------------------------- */
 /* Update Security Records                                                    */
@@ -102,11 +87,7 @@ router.put(
   updateSecurityIncident,
 );
 
-router.put(
-  "/permits/:permitId",
-  requirePermission(36),
-  updateSecurityPermit,
-);
+router.put("/permits/:permitId", requirePermission(36), updateSecurityPermit);
 
 /* -------------------------------------------------------------------------- */
 /* Delete Security Records                                                    */
@@ -122,9 +103,14 @@ router.delete(
 /* National ID Validation                                                     */
 /* -------------------------------------------------------------------------- */
 
-router.get(
-  "/check-national-id/:nationalId",
-  checkSecurityNationalId,
+router.get("/check-national-id/:nationalId", checkSecurityNationalId);
+
+router.post(
+  "/:personId/incidents",
+  requirePermission(36),
+  createSecurityIncident,
 );
+
+router.post("/:personId/permits", requirePermission(36), createSecurityPermit);
 
 export default router;

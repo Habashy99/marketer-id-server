@@ -1018,6 +1018,7 @@ export async function updateCoordinatorSecurity(req, res) {
 /* كل شخص يظهر مرة واحدة مع تجميع جميع الوقائع والتصاريح                      */
 /* -------------------------------------------------------------------------- */
 
+
 export async function getSecurityRecords(req, res) {
   try {
     const page = Math.max(1, parseInt(req.query.page, 10) || 1);
@@ -1076,7 +1077,13 @@ export async function getSecurityRecords(req, res) {
     const pool = await retailPoolPromise;
     const request = pool.request();
 
-    request.input("search", sql.NVarChar(255), search ? `%${search}%` : null);
+    request.timeout = 120000;
+
+    request.input(
+      "search",
+      sql.NVarChar(255),
+      search ? `%${search}%` : null,
+    );
 
     request.input("job", sql.NVarChar(100), job);
     request.input("status", sql.NVarChar(50), status);
@@ -1087,300 +1094,468 @@ export async function getSecurityRecords(req, res) {
     const result = await request.query(`
       SET NOCOUNT ON;
 
-      ;WITH PersonBase AS (
-        SELECT
-          p.id,
-          p.id AS person_id,
-          p.id AS serial_number,
+      DECLARE @NormalizedJob NVARCHAR(100) =
+        REPLACE(
+          REPLACE(LTRIM(RTRIM(ISNULL(@job, N''))), N' ', N''),
+          N'ـ',
+          N''
+        );
 
-          p.name,
-          p.national_id_number,
-          p.guarantor_national_id_number,
-          p.birth_date,
-          p.birth_place,
-          p.job,
-          p.company_id,
-          p.company_display_name,
-          p.advertising_company_id,
-          p.advertising_company_name,
-          p.area,
-          p.governorate,
-          p.branch AS person_branch,
-          p.branch_name,
+      DECLARE @NormalizedStatus NVARCHAR(50) =
+        REPLACE(
+          REPLACE(LTRIM(RTRIM(ISNULL(@status, N''))), N' ', N''),
+          N'ـ',
+          N''
+        );
 
-          CASE
-            WHEN REPLACE(REPLACE(REPLACE(REPLACE(
-              ISNULL(p.notes, N''),
-              N' ', N''),
-              NCHAR(9), N''),
-              NCHAR(10), N''),
-              NCHAR(13), N'') LIKE N'%ممنوع%'
-              THEN N'بلوك'
+      DECLARE @NormalizedFileType NVARCHAR(100) =
+        REPLACE(
+          REPLACE(LTRIM(RTRIM(ISNULL(@fileType, N''))), N' ', N''),
+          N'ـ',
+          N''
+        );
 
-            WHEN REPLACE(REPLACE(REPLACE(REPLACE(
-              ISNULL(p.notes, N''),
-              N' ', N''),
-              NCHAR(9), N''),
-              NCHAR(10), N''),
-              NCHAR(13), N'') LIKE N'%تمأخذجزاءبسبب%'
-              THEN N'تحت المراجعة'
-
-            WHEN REPLACE(REPLACE(REPLACE(REPLACE(
-              ISNULL(p.notes, N''),
-              N' ', N''),
-              NCHAR(9), N''),
-              NCHAR(10), N''),
-              NCHAR(13), N'') LIKE N'%لامانع%'
-              THEN N'سليم'
-
-            ELSE COALESCE(
-              NULLIF(LTRIM(RTRIM(p.security_situation)), N''),
-              N'غير محدد'
-            )
-          END AS security_situation,
-
-          CASE
-            WHEN LTRIM(RTRIM(ISNULL(p.job, N''))) = N'عميل'
-              THEN N'25'
-
-            WHEN EXISTS (
-              SELECT 1
-              FROM dbo.security_incidents i
-              WHERE i.security_person_id = p.id
-            )
-            AND EXISTS (
-              SELECT 1
-              FROM dbo.security_permits pm
-              WHERE pm.security_person_id = p.id
-            )
-              THEN N'25، مناديب/ منسقين'
-
-            WHEN EXISTS (
-              SELECT 1
-              FROM dbo.security_incidents i
-              WHERE i.security_person_id = p.id
-            )
-              THEN N'25'
-
-            WHEN EXISTS (
-              SELECT 1
-              FROM dbo.security_permits pm
-              WHERE pm.security_person_id = p.id
-            )
-              THEN N'مناديب/ منسقين'
-
-            ELSE COALESCE(
-              NULLIF(LTRIM(RTRIM(p.file_type)), N''),
-              N'غير محدد'
-            )
-          END AS file_type,
-
-          CASE
-            WHEN LTRIM(RTRIM(ISNULL(p.job, N''))) = N'عميل'
-              THEN N'عميل'
-
-            WHEN EXISTS (
-              SELECT 1
-              FROM dbo.security_incidents i
-              WHERE i.security_person_id = p.id
-            )
-            AND EXISTS (
-              SELECT 1
-              FROM dbo.security_permits pm
-              WHERE pm.security_person_id = p.id
-            )
-              THEN N'واقعة وتصريح'
-
-            WHEN EXISTS (
-              SELECT 1
-              FROM dbo.security_incidents i
-              WHERE i.security_person_id = p.id
-            )
-              THEN N'واقعة'
-
-            WHEN EXISTS (
-              SELECT 1
-              FROM dbo.security_permits pm
-              WHERE pm.security_person_id = p.id
-            )
-              THEN N'تصريح'
-
-            ELSE N'شخص'
-          END AS record_type_name,
-
-          N'person' AS record_type,
-
-          NULLIF(LTRIM(RTRIM(p.notes)), N'') AS notes
-
-        FROM dbo.security_persons p
-        WHERE ISNULL(p.is_deleted, 0) = 0
-      ),
-
-      FilteredRecords AS (
-        SELECT r.*
-        FROM PersonBase r
-        WHERE
-          (
-            @job IS NULL
-            OR REPLACE(
-              REPLACE(LTRIM(RTRIM(ISNULL(r.job, N''))), N' ', N''),
-              N'ـ',
-              N''
-            ) = REPLACE(
-              REPLACE(LTRIM(RTRIM(@job)), N' ', N''),
-              N'ـ',
-              N''
-            )
-          )
-
-          AND (
-            @status IS NULL
-            OR REPLACE(
-              REPLACE(
-                LTRIM(RTRIM(ISNULL(r.security_situation, N'غير محدد'))),
-                N' ',
-                N''
-              ),
-              N'ـ',
-              N''
-            ) = REPLACE(
-              REPLACE(LTRIM(RTRIM(@status)), N' ', N''),
-              N'ـ',
-              N''
-            )
-          )
-
-          AND (
-            @fileType IS NULL
-
-            OR (
-              REPLACE(
-                REPLACE(LTRIM(RTRIM(@fileType)), N' ', N''),
-                N'ـ',
-                N''
-              ) = N'25'
-
-              AND (
-                LTRIM(RTRIM(ISNULL(r.job, N''))) = N'عميل'
-
-                OR EXISTS (
-                  SELECT 1
-                  FROM dbo.security_incidents fi
-                  WHERE fi.security_person_id = r.person_id
-                )
-              )
-            )
-
-            OR (
-              REPLACE(
-                REPLACE(LTRIM(RTRIM(@fileType)), N' ', N''),
-                N'ـ',
-                N''
-              ) IN (N'مناديب/منسقين', N'مناديب/منسق')
-
-              AND (
-                EXISTS (
-                  SELECT 1
-                  FROM dbo.security_permits fp
-                  WHERE fp.security_person_id = r.person_id
-                )
-
-                OR REPLACE(
-                  REPLACE(
-                    LTRIM(RTRIM(ISNULL(r.file_type, N''))),
-                    N' ',
-                    N''
-                  ),
-                  N'ـ',
-                  N''
-                ) IN (N'مناديب/منسقين', N'مناديب/منسق')
-              )
-            )
-
-            OR REPLACE(
-              REPLACE(LTRIM(RTRIM(@fileType)), N' ', N''),
-              N'ـ',
-              N''
-            ) = REPLACE(
-              REPLACE(
-                LTRIM(RTRIM(ISNULL(r.file_type, N''))),
-                N' ',
-                N''
-              ),
-              N'ـ',
-              N''
-            )
-          )
-
-          AND (
-            @search IS NULL
-
-            OR ISNULL(r.name, N'') LIKE @search
-            OR ISNULL(r.national_id_number, N'') LIKE @search
-            OR ISNULL(r.guarantor_national_id_number, N'') LIKE @search
-            OR ISNULL(r.area, N'') LIKE @search
-            OR ISNULL(r.governorate, N'') LIKE @search
-            OR CONVERT(NVARCHAR(20), r.person_id) LIKE @search
-            OR ISNULL(r.notes, N'') LIKE @search
-            OR ISNULL(r.person_branch, N'') LIKE @search
-            OR ISNULL(r.branch_name, N'') LIKE @search
-            OR ISNULL(r.company_display_name, N'') LIKE @search
-            OR ISNULL(r.advertising_company_name, N'') LIKE @search
-            OR ISNULL(r.file_type, N'') LIKE @search
-
-            OR EXISTS (
-              SELECT 1
-              FROM dbo.security_incidents si
-              WHERE si.security_person_id = r.person_id
-                AND (
-                  ISNULL(si.branch, N'') LIKE @search
-                  OR ISNULL(si.stolen_goods, N'') LIKE @search
-                  OR ISNULL(
-                    CONVERT(NVARCHAR(100), si.stolen_goods_value),
-                    N''
-                  ) LIKE @search
-                  OR ISNULL(
-                    CONVERT(NVARCHAR(10), si.incident_date, 23),
-                    N''
-                  ) LIKE @search
-                  OR CONVERT(NVARCHAR(20), si.id) LIKE @search
-                )
-            )
-
-            OR EXISTS (
-              SELECT 1
-              FROM dbo.security_permits spm
-              WHERE spm.security_person_id = r.person_id
-                AND (
-                  ISNULL(spm.permit_number, N'') LIKE @search
-                  OR ISNULL(spm.company_name, N'') LIKE @search
-                  OR ISNULL(spm.branch, N'') LIKE @search
-                  OR ISNULL(
-                    CONVERT(NVARCHAR(10), spm.issue_date, 23),
-                    N''
-                  ) LIKE @search
-                  OR CONVERT(NVARCHAR(20), spm.id) LIKE @search
-                )
-            )
-          )
-      )
-
-      /*
-       * استعلام واحد:
-       * - حساب العدد الإجمالي.
-       * - جلب الصفحة المطلوبة.
-       * - تجميع بيانات الوقائع والتصاريح للصفحة فقط.
-       *
-       * لا توجد جداول مؤقتة أو دائمة.
-       */
+      /* =========================================================
+         1. تجميع الوقائع والتصاريح مرة واحدة
+      ========================================================= */
 
       SELECT
-        totals.total_count,
+        i.security_person_id,
+        COUNT_BIG(*) AS incident_count,
+        MAX(i.incident_date) AS latest_incident_date
+      INTO #IncidentSummary
+      FROM dbo.security_incidents i
+      GROUP BY i.security_person_id;
 
-        page.*,
+      SELECT
+        pm.security_person_id,
+        COUNT_BIG(*) AS permit_count,
+        MAX(pm.issue_date) AS latest_permit_date
+      INTO #PermitSummary
+      FROM dbo.security_permits pm
+      GROUP BY pm.security_person_id;
 
-        inc.incident_count AS total_incidents,
-        per.permit_count AS total_permits,
+      /* =========================================================
+         2. بيانات الأشخاص وتصنيفاتهم
+      ========================================================= */
+
+      SELECT
+        p.id,
+        p.id AS person_id,
+        p.id AS serial_number,
+
+        p.name,
+        p.national_id_number,
+        p.guarantor_national_id_number,
+        p.birth_date,
+        p.birth_place,
+        p.job,
+        p.company_id,
+        p.company_display_name,
+        p.advertising_company_id,
+        p.advertising_company_name,
+        p.area,
+        p.governorate,
+        p.branch AS person_branch,
+        p.branch_name,
+
+        CASE
+          WHEN n.normalized_notes LIKE N'%ممنوع%'
+            THEN N'بلوك'
+
+          WHEN n.normalized_notes LIKE N'%تمأخذجزاءبسبب%'
+            THEN N'تحت المراجعة'
+
+          WHEN n.normalized_notes LIKE N'%لامانع%'
+            THEN N'سليم'
+
+          ELSE COALESCE(
+            NULLIF(LTRIM(RTRIM(p.security_situation)), N''),
+            N'غير محدد'
+          )
+        END AS security_situation,
+
+        CASE
+          WHEN LTRIM(RTRIM(ISNULL(p.job, N''))) = N'عميل'
+            THEN N'25'
+
+          WHEN ISNULL(ins.incident_count, 0) > 0
+            AND ISNULL(per.permit_count, 0) > 0
+            THEN N'25، مناديب/ منسقين'
+
+          WHEN ISNULL(ins.incident_count, 0) > 0
+            THEN N'25'
+
+          WHEN ISNULL(per.permit_count, 0) > 0
+            THEN N'مناديب/ منسقين'
+
+          ELSE COALESCE(
+            NULLIF(LTRIM(RTRIM(p.file_type)), N''),
+            N'غير محدد'
+          )
+        END AS file_type,
+
+        CASE
+          WHEN LTRIM(RTRIM(ISNULL(p.job, N''))) = N'عميل'
+            THEN N'عميل'
+
+          WHEN ISNULL(ins.incident_count, 0) > 0
+            AND ISNULL(per.permit_count, 0) > 0
+            THEN N'واقعة وتصريح'
+
+          WHEN ISNULL(ins.incident_count, 0) > 0
+            THEN N'واقعة'
+
+          WHEN ISNULL(per.permit_count, 0) > 0
+            THEN N'تصريح'
+
+          ELSE N'شخص'
+        END AS record_type_name,
+
+        N'person' AS record_type,
+
+        NULLIF(LTRIM(RTRIM(p.notes)), N'') AS notes,
+
+        ISNULL(ins.incident_count, 0) AS incident_count,
+        ISNULL(per.permit_count, 0) AS permit_count
+
+      INTO #PersonBase
+
+      FROM dbo.security_persons p
+
+      LEFT JOIN #IncidentSummary ins
+        ON ins.security_person_id = p.id
+
+      LEFT JOIN #PermitSummary per
+        ON per.security_person_id = p.id
+
+      CROSS APPLY (
+        SELECT
+          REPLACE(
+            REPLACE(
+              REPLACE(
+                REPLACE(ISNULL(p.notes, N''), N' ', N''),
+                NCHAR(9), N''
+              ),
+              NCHAR(10), N''
+            ),
+            NCHAR(13), N''
+          ) AS normalized_notes
+      ) n
+
+      WHERE ISNULL(p.is_deleted, 0) = 0;
+
+      /* =========================================================
+         3. تطبيق البحث والفلاتر
+      ========================================================= */
+
+      SELECT r.*
+      INTO #FilteredRecords
+
+      FROM #PersonBase r
+
+      WHERE
+        (
+          @job IS NULL
+
+          OR REPLACE(
+            REPLACE(
+              LTRIM(RTRIM(ISNULL(r.job, N''))),
+              N' ',
+              N''
+            ),
+            N'ـ',
+            N''
+          ) = @NormalizedJob
+        )
+
+        AND (
+          @status IS NULL
+
+          OR REPLACE(
+            REPLACE(
+              LTRIM(RTRIM(ISNULL(r.security_situation, N'غير محدد'))),
+              N' ',
+              N''
+            ),
+            N'ـ',
+            N''
+          ) = @NormalizedStatus
+        )
+
+        AND (
+          @fileType IS NULL
+
+          OR (
+            @NormalizedFileType = N'25'
+
+            AND (
+              LTRIM(RTRIM(ISNULL(r.job, N''))) = N'عميل'
+              OR r.incident_count > 0
+            )
+          )
+
+          OR (
+            @NormalizedFileType IN (
+              N'مناديب/منسقين',
+              N'مناديب/منسق'
+            )
+
+            AND (
+              r.permit_count > 0
+
+              OR REPLACE(
+                REPLACE(
+                  LTRIM(RTRIM(ISNULL(r.file_type, N''))),
+                  N' ',
+                  N''
+                ),
+                N'ـ',
+                N''
+              ) IN (
+                N'مناديب/منسقين',
+                N'مناديب/منسق'
+              )
+            )
+          )
+
+          OR @NormalizedFileType = REPLACE(
+            REPLACE(
+              LTRIM(RTRIM(ISNULL(r.file_type, N''))),
+              N' ',
+              N''
+            ),
+            N'ـ',
+            N''
+          )
+        )
+
+        AND (
+          @search IS NULL
+
+          OR ISNULL(r.name, N'') LIKE @search
+          OR ISNULL(r.national_id_number, N'') LIKE @search
+          OR ISNULL(r.guarantor_national_id_number, N'') LIKE @search
+          OR ISNULL(r.area, N'') LIKE @search
+          OR ISNULL(r.governorate, N'') LIKE @search
+          OR CONVERT(NVARCHAR(20), r.person_id) LIKE @search
+          OR ISNULL(r.notes, N'') LIKE @search
+          OR ISNULL(r.person_branch, N'') LIKE @search
+          OR ISNULL(r.branch_name, N'') LIKE @search
+          OR ISNULL(r.company_display_name, N'') LIKE @search
+          OR ISNULL(r.advertising_company_name, N'') LIKE @search
+          OR ISNULL(r.file_type, N'') LIKE @search
+
+          OR EXISTS (
+            SELECT 1
+            FROM dbo.security_incidents si
+            WHERE si.security_person_id = r.person_id
+              AND (
+                ISNULL(si.branch, N'') LIKE @search
+                OR ISNULL(si.stolen_goods, N'') LIKE @search
+                OR ISNULL(
+                  CONVERT(NVARCHAR(100), si.stolen_goods_value),
+                  N''
+                ) LIKE @search
+                OR ISNULL(
+                  CONVERT(NVARCHAR(10), si.incident_date, 23),
+                  N''
+                ) LIKE @search
+                OR CONVERT(NVARCHAR(20), si.id) LIKE @search
+              )
+          )
+
+          OR EXISTS (
+            SELECT 1
+            FROM dbo.security_permits spm
+            WHERE spm.security_person_id = r.person_id
+              AND (
+                ISNULL(spm.permit_number, N'') LIKE @search
+                OR ISNULL(spm.company_name, N'') LIKE @search
+                OR ISNULL(spm.branch, N'') LIKE @search
+                OR ISNULL(
+                  CONVERT(NVARCHAR(10), spm.issue_date, 23),
+                  N''
+                ) LIKE @search
+                OR CONVERT(NVARCHAR(20), spm.id) LIKE @search
+              )
+          )
+        );
+
+      /* =========================================================
+         4. حساب العدد الإجمالي والصفحة المطلوبة
+      ========================================================= */
+
+      DECLARE @Total BIGINT;
+
+      SELECT @Total = COUNT_BIG(*)
+      FROM #FilteredRecords;
+
+      SELECT *
+      INTO #PageRecords
+
+      FROM (
+        SELECT *
+        FROM #FilteredRecords
+        ORDER BY person_id DESC
+        OFFSET @offset ROWS
+        FETCH NEXT @limit ROWS ONLY
+      ) AS pageData;
+
+      /* =========================================================
+         5. تجميع تفاصيل الوقائع للصفحة فقط
+      ========================================================= */
+
+      SELECT
+        i.security_person_id,
+
+        COUNT_BIG(*) AS total_incidents,
+
+        MAX(i.incident_date) AS latest_incident_date,
+
+        (
+          SELECT
+            i2.id,
+            i2.security_person_id,
+            i2.branch,
+            i2.stolen_goods,
+            i2.stolen_goods_value,
+            i2.incident_date,
+            i2.notes,
+            N'25' AS file_type,
+            N'incident' AS record_type
+
+          FROM dbo.security_incidents i2
+
+          WHERE i2.security_person_id = i.security_person_id
+
+          ORDER BY i2.incident_date DESC, i2.id DESC
+
+          FOR JSON PATH
+        ) AS incidents_json,
+
+        STRING_AGG(
+          CAST(i.id AS NVARCHAR(MAX)),
+          N'، '
+        ) AS incident_ids,
+
+        STRING_AGG(
+          CAST(i.branch AS NVARCHAR(MAX)),
+          NCHAR(13) + NCHAR(10)
+        ) AS incident_branch,
+
+        STRING_AGG(
+          CAST(i.stolen_goods AS NVARCHAR(MAX)),
+          NCHAR(13) + NCHAR(10)
+        ) AS stolen_goods,
+
+        STRING_AGG(
+          CAST(i.stolen_goods_value AS NVARCHAR(MAX)),
+          NCHAR(13) + NCHAR(10)
+        ) AS stolen_goods_value,
+
+        STRING_AGG(
+          CONVERT(NVARCHAR(10), i.incident_date, 23),
+          NCHAR(13) + NCHAR(10)
+        ) AS incident_dates,
+
+        STRING_AGG(
+          CAST(NULLIF(LTRIM(RTRIM(i.notes)), N'') AS NVARCHAR(MAX)),
+          NCHAR(13) + NCHAR(10)
+        ) AS incident_notes
+
+      INTO #PageIncidents
+
+      FROM dbo.security_incidents i
+
+      INNER JOIN #PageRecords p
+        ON p.person_id = i.security_person_id
+
+      GROUP BY i.security_person_id;
+
+      /* =========================================================
+         6. تجميع تفاصيل التصاريح للصفحة فقط
+      ========================================================= */
+
+      SELECT
+        pm.security_person_id,
+
+        COUNT_BIG(*) AS total_permits,
+
+        MAX(pm.issue_date) AS latest_permit_date,
+
+        (
+          SELECT
+            pm2.id,
+            pm2.security_person_id,
+            pm2.permit_number,
+            pm2.company_name,
+            pm2.issue_date,
+            pm2.branch,
+            pm2.notes,
+            N'مناديب/ منسقين' AS file_type,
+            N'permit' AS record_type
+
+          FROM dbo.security_permits pm2
+
+          WHERE pm2.security_person_id = pm.security_person_id
+
+          ORDER BY pm2.issue_date DESC, pm2.id DESC
+
+          FOR JSON PATH
+        ) AS permits_json,
+
+        STRING_AGG(
+          CAST(pm.permit_number AS NVARCHAR(MAX)),
+          NCHAR(13) + NCHAR(10)
+        ) AS permit_number,
+
+        STRING_AGG(
+          CAST(pm.id AS NVARCHAR(MAX)),
+          N'، '
+        ) AS permit_ids,
+
+        STRING_AGG(
+          CAST(pm.company_name AS NVARCHAR(MAX)),
+          NCHAR(13) + NCHAR(10)
+        ) AS permit_company_name,
+
+        STRING_AGG(
+          CONVERT(NVARCHAR(10), pm.issue_date, 23),
+          NCHAR(13) + NCHAR(10)
+        ) AS permit_issue_dates,
+
+        STRING_AGG(
+          CAST(pm.branch AS NVARCHAR(MAX)),
+          NCHAR(13) + NCHAR(10)
+        ) AS permit_branch,
+
+        STRING_AGG(
+          CAST(NULLIF(LTRIM(RTRIM(pm.notes)), N'') AS NVARCHAR(MAX)),
+          NCHAR(13) + NCHAR(10)
+        ) AS permit_notes
+
+      INTO #PagePermits
+
+      FROM dbo.security_permits pm
+
+      INNER JOIN #PageRecords p
+        ON p.person_id = pm.security_person_id
+
+      GROUP BY pm.security_person_id;
+
+      /* =========================================================
+         7. النتيجة النهائية
+      ========================================================= */
+
+      SELECT
+        @Total AS total_count,
+
+        p.*,
+
+        ISNULL(inc.total_incidents, 0) AS total_incidents,
+
+        ISNULL(per.total_permits, 0) AS total_permits,
 
         CASE
           WHEN inc.latest_incident_date IS NULL
@@ -1411,140 +1586,30 @@ export async function getSecurityRecords(req, res) {
         per.permit_branch,
         per.permit_notes
 
-      FROM (
-        SELECT COUNT_BIG(1) AS total_count
-        FROM FilteredRecords
-      ) totals
+      FROM #PageRecords p
 
-      OUTER APPLY (
-        SELECT r.*
-        FROM FilteredRecords r
-        ORDER BY r.person_id DESC
-        OFFSET @offset ROWS
-        FETCH NEXT @limit ROWS ONLY
-      ) page
+      LEFT JOIN #PageIncidents inc
+        ON inc.security_person_id = p.person_id
 
-      OUTER APPLY (
-        SELECT
-          COUNT_BIG(1) AS incident_count,
+      LEFT JOIN #PagePermits per
+        ON per.security_person_id = p.person_id
 
-          MAX(i.incident_date) AS latest_incident_date,
+      ORDER BY p.person_id DESC;
 
-          (
-            SELECT
-              i2.id,
-              i2.security_person_id,
-              i2.branch,
-              i2.stolen_goods,
-              i2.stolen_goods_value,
-              i2.incident_date,
-              i2.notes,
-              N'25' AS file_type,
-              N'incident' AS record_type
-            FROM dbo.security_incidents i2
-            WHERE i2.security_person_id = page.person_id
-            ORDER BY i2.incident_date DESC, i2.id DESC
-            FOR JSON PATH
-          ) AS incidents_json,
+      /* =========================================================
+         8. إرجاع العدد حتى لو الصفحة خارج النطاق
+      ========================================================= */
 
-          STRING_AGG(
-            CAST(i.id AS NVARCHAR(MAX)),
-            N'، '
-          ) AS incident_ids,
-
-          STRING_AGG(
-            CAST(i.branch AS NVARCHAR(MAX)),
-            NCHAR(13) + NCHAR(10)
-          ) AS incident_branch,
-
-          STRING_AGG(
-            CAST(i.stolen_goods AS NVARCHAR(MAX)),
-            NCHAR(13) + NCHAR(10)
-          ) AS stolen_goods,
-
-          STRING_AGG(
-            CAST(i.stolen_goods_value AS NVARCHAR(MAX)),
-            NCHAR(13) + NCHAR(10)
-          ) AS stolen_goods_value,
-
-          STRING_AGG(
-            CONVERT(NVARCHAR(10), i.incident_date, 23),
-            NCHAR(13) + NCHAR(10)
-          ) AS incident_dates,
-
-          STRING_AGG(
-            CAST(NULLIF(LTRIM(RTRIM(i.notes)), N'') AS NVARCHAR(MAX)),
-            NCHAR(13) + NCHAR(10)
-          ) AS incident_notes
-
-        FROM dbo.security_incidents i
-        WHERE i.security_person_id = page.person_id
-      ) inc
-
-      OUTER APPLY (
-        SELECT
-          COUNT_BIG(1) AS permit_count,
-
-          MAX(pm.issue_date) AS latest_permit_date,
-
-          (
-            SELECT
-              pm2.id,
-              pm2.security_person_id,
-              pm2.permit_number,
-              pm2.company_name,
-              pm2.issue_date,
-              pm2.branch,
-              pm2.notes,
-              N'مناديب/ منسقين' AS file_type,
-              N'permit' AS record_type
-            FROM dbo.security_permits pm2
-            WHERE pm2.security_person_id = page.person_id
-            ORDER BY pm2.issue_date DESC, pm2.id DESC
-            FOR JSON PATH
-          ) AS permits_json,
-
-          STRING_AGG(
-            CAST(pm.permit_number AS NVARCHAR(MAX)),
-            NCHAR(13) + NCHAR(10)
-          ) AS permit_number,
-
-          STRING_AGG(
-            CAST(pm.id AS NVARCHAR(MAX)),
-            N'، '
-          ) AS permit_ids,
-
-          STRING_AGG(
-            CAST(pm.company_name AS NVARCHAR(MAX)),
-            NCHAR(13) + NCHAR(10)
-          ) AS permit_company_name,
-
-          STRING_AGG(
-            CONVERT(NVARCHAR(10), pm.issue_date, 23),
-            NCHAR(13) + NCHAR(10)
-          ) AS permit_issue_dates,
-
-          STRING_AGG(
-            CAST(pm.branch AS NVARCHAR(MAX)),
-            NCHAR(13) + NCHAR(10)
-          ) AS permit_branch,
-
-          STRING_AGG(
-            CAST(NULLIF(LTRIM(RTRIM(pm.notes)), N'') AS NVARCHAR(MAX)),
-            NCHAR(13) + NCHAR(10)
-          ) AS permit_notes
-
-        FROM dbo.security_permits pm
-        WHERE pm.security_person_id = page.person_id
-      ) per
-
-      ORDER BY page.person_id DESC;
+      IF NOT EXISTS (SELECT 1 FROM #PageRecords)
+      BEGIN
+        SELECT @Total AS total_count;
+      END
     `);
 
     /*
-     * الاستعلام يرجع صفًا واحدًا على الأقل بسبب OUTER APPLY.
-     * لو الصفحة خارج النطاق، ستكون بيانات الشخص NULL
-     * لكن total_count سيظل صحيحًا.
+     * معالجة النتائج.
+     * النتيجة الأولى تحتوي الأشخاص والعدد الإجمالي.
+     * لو الصفحة خارج النطاق، يرجع صف واحد يحتوي total_count فقط.
      */
 
     const rows = result.recordset || [];
@@ -1552,7 +1617,9 @@ export async function getSecurityRecords(req, res) {
     const total = Number(rows[0]?.total_count || 0);
 
     const pageRecords = rows.filter(
-      (item) => item.person_id !== null && item.person_id !== undefined,
+      (item) =>
+        item.person_id !== null &&
+        item.person_id !== undefined,
     );
 
     const records = pageRecords.map((item) => {
@@ -1560,18 +1627,29 @@ export async function getSecurityRecords(req, res) {
       let permits = [];
 
       try {
-        incidents = item.incidents_json ? JSON.parse(item.incidents_json) : [];
+        incidents = item.incidents_json
+          ? JSON.parse(item.incidents_json)
+          : [];
       } catch {
         incidents = [];
       }
 
       try {
-        permits = item.permits_json ? JSON.parse(item.permits_json) : [];
+        permits = item.permits_json
+          ? JSON.parse(item.permits_json)
+          : [];
       } catch {
         permits = [];
       }
 
-      const { incidents_json, permits_json, total_count, ...person } = item;
+      const {
+        incidents_json,
+        permits_json,
+        total_count,
+        incident_count,
+        permit_count,
+        ...person
+      } = item;
 
       return {
         ...person,
@@ -1601,6 +1679,7 @@ export async function getSecurityRecords(req, res) {
     return sendServerError(res, error, "تحميل سجلات الأمن");
   }
 }
+
 
 /* -------------------------------------------------------------------------- */
 /* GET /security/national-id/:nationalId                                      */
@@ -1952,16 +2031,14 @@ export async function createSecurityRecord(req, res) {
 /* -------------------------------------------------------------------------- */
 
 export const updateSecurityRecord = async (req, res) => {
-  // الرقم الموجود في الرابط هو الرقم القديم المستخدم للبحث.
-  const oldNationalId = clean(req.params.nationalId);
+  const personId = Number(req.params.id);
 
-  // الرقم الموجود في البيانات هو الرقم الجديد المطلوب حفظه.
   const newNationalId = clean(req.body?.national_id_number);
 
-  if (!validNationalId(oldNationalId)) {
+  if (!Number.isInteger(personId) || personId <= 0) {
     return res.status(400).json({
       success: false,
-      message: "الرقم القومي الحالي غير صحيح.",
+      message: "معرّف سجل الشخص غير صحيح.",
     });
   }
 
@@ -1995,12 +2072,10 @@ export const updateSecurityRecord = async (req, res) => {
 
     await transaction.begin(sql.ISOLATION_LEVEL.SERIALIZABLE);
 
-    // البحث عن الشخص باستخدام الرقم القومي القديم.
-    const existingResult = await new sql.Request(transaction).input(
-      "oldNationalId",
-      sql.NVarChar(50),
-      oldNationalId,
-    ).query(`
+    // البحث عن الشخص باستخدام المعرف الثابت.
+    const existingResult = await new sql.Request(transaction)
+      .input("personId", sql.Int, personId)
+      .query(`
         SELECT TOP 1
           id,
           national_id_number,
@@ -2009,9 +2084,8 @@ export const updateSecurityRecord = async (req, res) => {
           notes
         FROM dbo.security_persons WITH (UPDLOCK, HOLDLOCK)
         WHERE
-          LTRIM(RTRIM(national_id_number)) = @oldNationalId
-          AND ISNULL(is_deleted, 0) = 0
-        ORDER BY id DESC;
+          id = @personId
+          AND ISNULL(is_deleted, 0) = 0;
       `);
 
     if (!existingResult.recordset.length) {
@@ -2020,41 +2094,43 @@ export const updateSecurityRecord = async (req, res) => {
 
       return res.status(404).json({
         success: false,
-        message: "لم يتم العثور على سجل نشط بهذا الرقم القومي.",
+        message: "لم يتم العثور على سجل الشخص.",
       });
     }
 
     const existingPerson = existingResult.recordset[0];
-    const personId = existingPerson.id;
+
+    // الرقم القديم من قاعدة البيانات، وليس من الرابط.
+    const oldNationalId = clean(existingPerson.national_id_number);
 
     // منع استخدام رقم قومي مسجل بالفعل لشخص آخر.
-    if (oldNationalId !== newNationalId) {
-      const duplicateResult = await new sql.Request(transaction)
-        .input("newNationalId", sql.NVarChar(50), newNationalId)
-        .input("personId", sql.Int, personId).query(`
-          SELECT TOP 1
-            id,
-            is_deleted
-          FROM dbo.security_persons WITH (UPDLOCK, HOLDLOCK)
-          WHERE
-            LTRIM(RTRIM(national_id_number)) = @newNationalId
-            AND id <> @personId;
-        `);
+    const duplicateResult = await new sql.Request(transaction)
+      .input("newNationalId", sql.NVarChar(50), newNationalId)
+      .input("personId", sql.Int, personId)
+      .query(`
+        SELECT TOP 1
+          id,
+          is_deleted
+        FROM dbo.security_persons WITH (UPDLOCK, HOLDLOCK)
+        WHERE
+          LTRIM(RTRIM(national_id_number)) = @newNationalId
+          AND id <> @personId;
+      `);
 
-      if (duplicateResult.recordset.length) {
-        await rollbackSafely(transaction);
-        transaction = null;
+    if (duplicateResult.recordset.length) {
+      await rollbackSafely(transaction);
+      transaction = null;
 
-        return res.status(409).json({
-          success: false,
-          message: duplicateResult.recordset[0].is_deleted
-            ? "الرقم القومي الجديد مسجل في سجل محذوف، ولا يمكن استخدامه."
-            : "الرقم القومي الجديد مسجل بالفعل لشخص آخر.",
-        });
-      }
+      return res.status(409).json({
+        success: false,
+        message: duplicateResult.recordset[0].is_deleted
+          ? "الرقم القومي الجديد مسجل في سجل محذوف، ولا يمكن استخدامه."
+          : "الرقم القومي الجديد مسجل بالفعل لشخص آخر.",
+      });
     }
 
-    const oldStatus = clean(existingPerson.security_situation) || "غير محدد";
+    const oldStatus =
+      clean(existingPerson.security_situation) || "غير محدد";
 
     const newStatus = getSecurityStatus(body);
 
@@ -2102,11 +2178,14 @@ export const updateSecurityRecord = async (req, res) => {
         AND ISNULL(is_deleted, 0) = 0;
     `);
 
+    let coordinatorSync = {};
+
     // تحديث الرقم القومي في سجلات المنسقين المرتبطة بالرقم القديم.
     if (oldNationalId !== newNationalId) {
       const coordinatorUpdate = await new sql.Request(transaction)
         .input("oldNationalId", sql.NVarChar(50), oldNationalId)
-        .input("newNationalId", sql.NVarChar(50), newNationalId).query(`
+        .input("newNationalId", sql.NVarChar(50), newNationalId)
+        .query(`
           DECLARE @CoordinatorRows INT = 0;
           DECLARE @TemporaryCoordinatorRows INT = 0;
 
@@ -2129,11 +2208,9 @@ export const updateSecurityRecord = async (req, res) => {
             @TemporaryCoordinatorRows AS temporary_coordinator_rows;
         `);
 
-      // الاحتفاظ بأعداد السجلات التي تم تحديثها لإرجاعها للواجهة.
-      var coordinatorSync = coordinatorUpdate.recordset?.[0] || {};
+      coordinatorSync = coordinatorUpdate.recordset?.[0] || {};
     }
 
-    // تسجيل تغيير الحالة إن وجد.
     await saveStatusHistory(
       transaction,
       personId,
@@ -2143,7 +2220,6 @@ export const updateSecurityRecord = async (req, res) => {
       req.user?.id,
     );
 
-    // مزامنة الحالة باستخدام الرقم القومي الجديد.
     const synchronization = await updateCoordinatorStatusInTransaction(
       transaction,
       newNationalId,
@@ -2186,9 +2262,10 @@ export const updateSecurityRecord = async (req, res) => {
       });
     }
 
-    return sendServerError(error, res, "تحديث السجل الأمني");
+    return sendServerError(res, error, "تحديث السجل الأمني");
   }
 };
+
 
 /* -------------------------------------------------------------------------- */
 /* PUT /security/incidents/:incidentId                                        */
@@ -2393,6 +2470,228 @@ export async function updateSecurityPermit(req, res) {
     await rollbackSafely(transaction);
 
     return sendServerError(res, error, "تعديل التصريح");
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* POST /security/:personId/incidents                                         */
+/* -------------------------------------------------------------------------- */
+
+export async function createSecurityIncident(req, res) {
+  const personId = Number(req.params.personId);
+
+  if (!Number.isSafeInteger(personId) || personId <= 0) {
+    return res.status(400).json({
+      success: false,
+      message: "معرّف الشخص غير صحيح.",
+    });
+  }
+
+  const body = {
+    ...req.body,
+    incident_notes: req.body?.incident_notes ?? req.body?.notes,
+  };
+
+  const amount = clean(body.value_of_stolen_goods);
+  const incidentDate = clean(body.incident_date);
+
+  if (!hasIncidentData(body)) {
+    return res.status(400).json({
+      success: false,
+      message: "أدخل بيانات الواقعة أولاً.",
+    });
+  }
+
+  if (
+    amount !== null &&
+    (!Number.isFinite(Number(amount)) || Number(amount) < 0)
+  ) {
+    return res.status(400).json({
+      success: false,
+      message: "قيمة البضاعة غير صحيحة.",
+    });
+  }
+
+  if (!incidentDate || !parseDate(incidentDate)) {
+    return res.status(400).json({
+      success: false,
+      message: "تاريخ الواقعة غير صحيح.",
+    });
+  }
+
+  let transaction;
+
+  try {
+    const pool = await retailPoolPromise;
+
+    transaction = new sql.Transaction(pool);
+    await transaction.begin(sql.ISOLATION_LEVEL.SERIALIZABLE);
+
+    const personResult = await new sql.Request(transaction)
+      .input("personId", sql.Int, personId)
+      .query(`
+        SELECT id, national_id_number
+        FROM dbo.security_persons WITH (UPDLOCK, HOLDLOCK)
+        WHERE id = @personId
+          AND ISNULL(is_deleted, 0) = 0;
+      `);
+
+    if (!personResult.recordset.length) {
+      await rollbackSafely(transaction);
+      transaction = null;
+
+      return res.status(404).json({
+        success: false,
+        message: "الشخص غير موجود أو تم تعطيله.",
+      });
+    }
+
+    const incidentRequest = new sql.Request(transaction);
+
+    bindIncident(incidentRequest, body);
+    incidentRequest.input("personId", sql.Int, personId);
+
+    const result = await incidentRequest.query(`
+      INSERT INTO dbo.security_incidents (
+        security_person_id,
+        branch,
+        stolen_goods,
+        stolen_goods_value,
+        incident_date,
+        notes
+      )
+      OUTPUT INSERTED.id
+      VALUES (
+        @personId,
+        @incidentBranch,
+        @stolenGoods,
+        @stolenGoodsValue,
+        @incidentDate,
+        @incidentNotes
+      );
+    `);
+
+    await transaction.commit();
+    transaction = null;
+
+    return res.status(201).json({
+      success: true,
+      message: "تمت إضافة الواقعة بنجاح.",
+      incident_id: result.recordset[0].id,
+      person_id: personId,
+    });
+  } catch (error) {
+    await rollbackSafely(transaction);
+    return sendServerError(res, error, "إضافة الواقعة");
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* POST /security/:personId/permits                                           */
+/* -------------------------------------------------------------------------- */
+
+export async function createSecurityPermit(req, res) {
+  const personId = Number(req.params.personId);
+
+  if (!Number.isSafeInteger(personId) || personId <= 0) {
+    return res.status(400).json({
+      success: false,
+      message: "معرّف الشخص غير صحيح.",
+    });
+  }
+
+  const body = {
+    ...req.body,
+    permit_notes: req.body?.permit_notes ?? req.body?.notes,
+  };
+
+  const permitDate = clean(body.permit_issue_date);
+
+  if (!hasPermitData(body)) {
+    return res.status(400).json({
+      success: false,
+      message: "أدخل بيانات التصريح أولاً.",
+    });
+  }
+
+  if (!clean(body.permit_number)) {
+    return res.status(400).json({
+      success: false,
+      message: "رقم التصريح مطلوب.",
+    });
+  }
+
+  if (!permitDate || !parseDate(permitDate)) {
+    return res.status(400).json({
+      success: false,
+      message: "تاريخ إصدار التصريح غير صحيح.",
+    });
+  }
+
+  let transaction;
+
+  try {
+    const pool = await retailPoolPromise;
+
+    transaction = new sql.Transaction(pool);
+    await transaction.begin(sql.ISOLATION_LEVEL.SERIALIZABLE);
+
+    const personResult = await new sql.Request(transaction)
+      .input("personId", sql.Int, personId)
+      .query(`
+        SELECT id
+        FROM dbo.security_persons WITH (UPDLOCK, HOLDLOCK)
+        WHERE id = @personId
+          AND ISNULL(is_deleted, 0) = 0;
+      `);
+
+    if (!personResult.recordset.length) {
+      await rollbackSafely(transaction);
+      transaction = null;
+
+      return res.status(404).json({
+        success: false,
+        message: "الشخص غير موجود أو تم تعطيله.",
+      });
+    }
+
+    const permitRequest = new sql.Request(transaction);
+
+    bindPermit(permitRequest, body);
+    permitRequest.input("personId", sql.Int, personId);
+
+    const result = await permitRequest.query(`
+      INSERT INTO dbo.security_permits (
+        security_person_id,
+        permit_number,
+        company_name,
+        issue_date,
+        branch,
+        notes
+      )
+      OUTPUT INSERTED.id
+      VALUES (
+        @personId,
+        @permitNumber,
+        @permitCompanyName,
+        @permitIssueDate,
+        @permitBranch,
+        @permitNotes
+      );
+    `);
+
+    await transaction.commit();
+    transaction = null;
+
+    return res.status(201).json({
+      success: true,
+      message: "تمت إضافة التصريح بنجاح.",
+      permit_id: result.recordset[0].id,
+      person_id: personId,
+    });
+  } catch (error) {
+    await rollbackSafely(transaction);
+    return sendServerError(res, error, "إضافة التصريح");
   }
 }
 
