@@ -1018,8 +1018,6 @@ export async function updateCoordinatorSecurity(req, res) {
 /* كل شخص يظهر مرة واحدة مع تجميع جميع الوقائع والتصاريح                      */
 /* -------------------------------------------------------------------------- */
 
-
-
 export async function getSecurityRecords(req, res) {
   try {
     const page = Math.max(1, parseInt(req.query.page, 10) || 1);
@@ -1078,11 +1076,7 @@ export async function getSecurityRecords(req, res) {
     const pool = await retailPoolPromise;
     const request = pool.request();
 
-    request.input(
-      "search",
-      sql.NVarChar(255),
-      search ? `%${search}%` : null,
-    );
+    request.input("search", sql.NVarChar(255), search ? `%${search}%` : null);
 
     request.input("job", sql.NVarChar(100), job);
     request.input("status", sql.NVarChar(50), status);
@@ -1566,27 +1560,18 @@ export async function getSecurityRecords(req, res) {
       let permits = [];
 
       try {
-        incidents = item.incidents_json
-          ? JSON.parse(item.incidents_json)
-          : [];
+        incidents = item.incidents_json ? JSON.parse(item.incidents_json) : [];
       } catch {
         incidents = [];
       }
 
       try {
-        permits = item.permits_json
-          ? JSON.parse(item.permits_json)
-          : [];
+        permits = item.permits_json ? JSON.parse(item.permits_json) : [];
       } catch {
         permits = [];
       }
 
-      const {
-        incidents_json,
-        permits_json,
-        total_count,
-        ...person
-      } = item;
+      const { incidents_json, permits_json, total_count, ...person } = item;
 
       return {
         ...person,
@@ -1967,21 +1952,32 @@ export async function createSecurityRecord(req, res) {
 /* -------------------------------------------------------------------------- */
 
 export const updateSecurityRecord = async (req, res) => {
-  const nationalId = clean(req.params.nationalId);
+  // الرقم الموجود في الرابط هو الرقم القديم المستخدم للبحث.
+  const oldNationalId = clean(req.params.nationalId);
 
-  if (!validNationalId(nationalId)) {
+  // الرقم الموجود في البيانات هو الرقم الجديد المطلوب حفظه.
+  const newNationalId = clean(req.body?.national_id_number);
+
+  if (!validNationalId(oldNationalId)) {
     return res.status(400).json({
       success: false,
-      message: "الرقم القومي غير صحيح.",
+      message: "الرقم القومي الحالي غير صحيح.",
+    });
+  }
+
+  if (!validNationalId(newNationalId)) {
+    return res.status(400).json({
+      success: false,
+      message: "الرقم القومي الجديد يجب أن يتكون من 14 رقمًا.",
     });
   }
 
   const body = {
     ...req.body,
-    national_id_number: nationalId,
+    national_id_number: newNationalId,
   };
 
-  const validation = validatePersonBody(body, nationalId);
+  const validation = validatePersonBody(body, newNationalId);
 
   if (validation) {
     return res.status(400).json({
@@ -1999,20 +1995,23 @@ export const updateSecurityRecord = async (req, res) => {
 
     await transaction.begin(sql.ISOLATION_LEVEL.SERIALIZABLE);
 
+    // البحث عن الشخص باستخدام الرقم القومي القديم.
     const existingResult = await new sql.Request(transaction).input(
-      "nationalId",
+      "oldNationalId",
       sql.NVarChar(50),
-      nationalId,
+      oldNationalId,
     ).query(`
         SELECT TOP 1
           id,
+          national_id_number,
           security_situation,
           guarantor_national_id_number,
           notes
         FROM dbo.security_persons WITH (UPDLOCK, HOLDLOCK)
         WHERE
-          LTRIM(RTRIM(national_id_number)) = @nationalId
-          AND ISNULL(is_deleted, 0) = 0;
+          LTRIM(RTRIM(national_id_number)) = @oldNationalId
+          AND ISNULL(is_deleted, 0) = 0
+        ORDER BY id DESC;
       `);
 
     if (!existingResult.recordset.length) {
@@ -2026,6 +2025,34 @@ export const updateSecurityRecord = async (req, res) => {
     }
 
     const existingPerson = existingResult.recordset[0];
+    const personId = existingPerson.id;
+
+    // منع استخدام رقم قومي مسجل بالفعل لشخص آخر.
+    if (oldNationalId !== newNationalId) {
+      const duplicateResult = await new sql.Request(transaction)
+        .input("newNationalId", sql.NVarChar(50), newNationalId)
+        .input("personId", sql.Int, personId).query(`
+          SELECT TOP 1
+            id,
+            is_deleted
+          FROM dbo.security_persons WITH (UPDLOCK, HOLDLOCK)
+          WHERE
+            LTRIM(RTRIM(national_id_number)) = @newNationalId
+            AND id <> @personId;
+        `);
+
+      if (duplicateResult.recordset.length) {
+        await rollbackSafely(transaction);
+        transaction = null;
+
+        return res.status(409).json({
+          success: false,
+          message: duplicateResult.recordset[0].is_deleted
+            ? "الرقم القومي الجديد مسجل في سجل محذوف، ولا يمكن استخدامه."
+            : "الرقم القومي الجديد مسجل بالفعل لشخص آخر.",
+        });
+      }
+    }
 
     const oldStatus = clean(existingPerson.security_situation) || "غير محدد";
 
@@ -2043,12 +2070,13 @@ export const updateSecurityRecord = async (req, res) => {
       notes: updatedNotes,
     });
 
-    updateRequest.input("personId", sql.Int, existingPerson.id);
+    updateRequest.input("personId", sql.Int, personId);
 
     await updateRequest.query(`
       UPDATE dbo.security_persons
       SET
         name = @name,
+        national_id_number = @nationalId,
         guarantor_national_id_number = CASE
           WHEN @hasGuarantorNationalIdNumber = 1
             THEN @guarantorNationalIdNumber
@@ -2074,18 +2102,51 @@ export const updateSecurityRecord = async (req, res) => {
         AND ISNULL(is_deleted, 0) = 0;
     `);
 
+    // تحديث الرقم القومي في سجلات المنسقين المرتبطة بالرقم القديم.
+    if (oldNationalId !== newNationalId) {
+      const coordinatorUpdate = await new sql.Request(transaction)
+        .input("oldNationalId", sql.NVarChar(50), oldNationalId)
+        .input("newNationalId", sql.NVarChar(50), newNationalId).query(`
+          DECLARE @CoordinatorRows INT = 0;
+          DECLARE @TemporaryCoordinatorRows INT = 0;
+
+          UPDATE dbo.coordinator
+          SET national_id_number = @newNationalId
+          WHERE LTRIM(RTRIM(national_id_number)) = @oldNationalId;
+
+          SET @CoordinatorRows = @@ROWCOUNT;
+
+          UPDATE dbo.temporary_coordinator
+          SET national_id_number = @newNationalId
+          WHERE
+            LTRIM(RTRIM(national_id_number)) = @oldNationalId
+            AND ISNULL(isdeleted, 0) = 0;
+
+          SET @TemporaryCoordinatorRows = @@ROWCOUNT;
+
+          SELECT
+            @CoordinatorRows AS coordinator_rows,
+            @TemporaryCoordinatorRows AS temporary_coordinator_rows;
+        `);
+
+      // الاحتفاظ بأعداد السجلات التي تم تحديثها لإرجاعها للواجهة.
+      var coordinatorSync = coordinatorUpdate.recordset?.[0] || {};
+    }
+
+    // تسجيل تغيير الحالة إن وجد.
     await saveStatusHistory(
       transaction,
-      existingPerson.id,
+      personId,
       oldStatus,
       newStatus,
       body.status_note ?? null,
       req.user?.id,
     );
 
+    // مزامنة الحالة باستخدام الرقم القومي الجديد.
     const synchronization = await updateCoordinatorStatusInTransaction(
       transaction,
-      nationalId,
+      newNationalId,
       newStatus,
       body.status_note ?? null,
     );
@@ -2097,8 +2158,9 @@ export const updateSecurityRecord = async (req, res) => {
       success: true,
       message: "تم تحديث بيانات السجل الأمني بنجاح.",
       data: {
-        id: existingPerson.id,
-        national_id_number: nationalId,
+        id: personId,
+        old_national_id_number: oldNationalId,
+        national_id_number: newNationalId,
         guarantor_national_id_number:
           body.guarantor_national_id_number === undefined
             ? clean(existingPerson.guarantor_national_id_number)
@@ -2106,12 +2168,25 @@ export const updateSecurityRecord = async (req, res) => {
         area: clean(body.area),
         security_status: newStatus,
       },
+      coordinator_sync: {
+        coordinator_rows: Number(coordinatorSync?.coordinator_rows || 0),
+        temporary_coordinator_rows: Number(
+          coordinatorSync?.temporary_coordinator_rows || 0,
+        ),
+      },
       synchronization,
     });
   } catch (error) {
     await rollbackSafely(transaction);
 
-    return sendServerError(res, error, "تحديث السجل الأمني");
+    if (error.number === 2601 || error.number === 2627) {
+      return res.status(409).json({
+        success: false,
+        message: "الرقم القومي الجديد مسجل بالفعل.",
+      });
+    }
+
+    return sendServerError(error, res, "تحديث السجل الأمني");
   }
 };
 
@@ -2219,8 +2294,7 @@ export async function updateSecurityIncident(req, res) {
     });
   } catch (error) {
     await rollbackSafely(transaction);
-
-    return sendServerError(res, error, "تعديل الواقعة");
+    return sendServerError(res, error, "تحديث السجل الأمني");
   }
 }
 
