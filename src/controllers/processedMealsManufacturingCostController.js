@@ -1216,7 +1216,7 @@ const findExistingComponent = async (transaction, item) => {
 /* Controller                                                                 */
 /* -------------------------------------------------------------------------- */
 
-class PizzaManufacturingCostController {
+class processedMealsManufacturingCostController {
   /* ------------------------------------------------------------------------ */
   /* Retail Product Lookup                                                    */
   /* ------------------------------------------------------------------------ */
@@ -2979,7 +2979,7 @@ class PizzaManufacturingCostController {
         const item = ingredients[index];
 
         const componentProductId =
-          await PizzaManufacturingCostController.resolveComponentProduct(
+          await processedMealsManufacturingCostController.resolveComponentProduct(
             transaction,
             item,
           );
@@ -4120,4 +4120,4 @@ class PizzaManufacturingCostController {
   }
 }
 
-export default PizzaManufacturingCostController;
+export default processedMealsManufacturingCostController;

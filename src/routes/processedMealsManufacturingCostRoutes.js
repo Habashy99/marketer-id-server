@@ -1,60 +1,60 @@
 import express from "express";
-import PizzaManufacturingCostController from "../controllers/processedMealsManufacturingCostController.js";
-import PizzaDailyExchangeCostExportController from "../controllers/processedMealsDailyExchangeCostExportController.js";
+import processedMealsManufacturingCostController from "../controllers/processedMealsManufacturingCostController.js";
+import processedMealsDailyExchangeCostExportController from "../controllers/processedMealsDailyExchangeCostExportController.js";
 import authMiddleware from "../middlewares/auth.js";
 
 const router = express.Router();
 
 router.use(authMiddleware);
 
-/* Export pizza costs for selected exchange date */
+/* Export processedMeals costs for selected exchange date */
 router.get(
   "/daily-exchange-cost/export",
-  PizzaDailyExchangeCostExportController.exportExcel,
+  processedMealsDailyExchangeCostExportController.exportExcel,
 );
 
 /* Shared data */
 router.get(
   "/shared-data",
-  PizzaManufacturingCostController.getSharedData,
+  processedMealsManufacturingCostController.getSharedData,
 );
 
-/* Pizza manufactured products */
+/* Processed meals manufactured products */
 router.get(
   "/products",
-  PizzaManufacturingCostController.getManufacturedProducts,
+  processedMealsManufacturingCostController.getManufacturedProducts,
 );
 
 router.get(
   "/products/:id",
-  PizzaManufacturingCostController.getManufacturedProductById,
+  processedMealsManufacturingCostController.getManufacturedProductById,
 );
 
 router.post(
   "/products",
-  PizzaManufacturingCostController.saveManufacturedProduct,
+  processedMealsManufacturingCostController.saveManufacturedProduct,
 );
 
 router.put(
   "/products/:id",
-  PizzaManufacturingCostController.saveManufacturedProduct,
+  processedMealsManufacturingCostController.saveManufacturedProduct,
 );
 
 router.delete(
   "/products/:id",
-  PizzaManufacturingCostController.deleteManufacturedProduct,
+  processedMealsManufacturingCostController.deleteManufacturedProduct,
 );
 
 /* Retail product lookup */
 router.get(
   "/product/:barcode",
-  PizzaManufacturingCostController.getProductByBarcode,
+  processedMealsManufacturingCostController.getProductByBarcode,
 );
 
 /* Retail materials search */
 router.get(
   "/materials/search/:keyword",
-  PizzaManufacturingCostController.searchManufacturingMaterials,
+  processedMealsManufacturingCostController.searchManufacturingMaterials,
 );
 
 export default router;
