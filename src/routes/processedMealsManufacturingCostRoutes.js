@@ -56,5 +56,8 @@ router.get(
   "/materials/search/:keyword",
   processedMealsManufacturingCostController.searchManufacturingMaterials,
 );
-
+router.post(
+  "/products/bulk-tax",
+  processedMealsManufacturingCostController.bulkUpdateManufacturedTaxPercentage
+);
 export default router;

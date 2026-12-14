@@ -3704,6 +3704,83 @@ class processedMealsManufacturingCostController {
   /* ------------------------------------------------------------------------ */
   /* Get Shared Data                                                          */
   /* ------------------------------------------------------------------------ */
+  static async bulkUpdateManufacturedTaxPercentage(req, res) {
+    try {
+      const rawTaxPercentage = req.body?.taxPercentage;
+      const taxPercentage = Number(rawTaxPercentage);
+
+      if (
+        rawTaxPercentage === undefined ||
+        rawTaxPercentage === null ||
+        rawTaxPercentage === "" ||
+        !Number.isFinite(taxPercentage) ||
+        taxPercentage < 0
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: "نسبة الضريبة يجب أن تكون رقمًا صحيحًا ولا تقل عن صفر",
+        });
+      }
+
+      const pool = await getManagementPool();
+      const result = await pool
+        .request()
+        .input("taxPercentage", sql.Decimal(9, 4), taxPercentage)
+        .query(`
+          DECLARE @UpdatedRecipes TABLE (Id BIGINT);
+
+          ;WITH EligibleRecipes AS (
+            SELECT
+              recipe.Id,
+              ROW_NUMBER() OVER (
+                PARTITION BY recipe.ProductId
+                ORDER BY recipe.VersionNumber DESC, recipe.Id DESC
+              ) AS RowNumber
+            FROM dbo.ProductRecipes recipe
+            INNER JOIN dbo.CostProducts product
+              ON product.Id = recipe.ProductId
+            WHERE
+              product.ProductCategory = 'MANUFACTURED'
+              AND product.IsActive = 1
+              AND recipe.IsActive = 1
+              AND LOWER(LTRIM(RTRIM(ISNULL(recipe.ManufacturingType, '')))) <> 'poultry'
+              AND NOT EXISTS (
+                SELECT 1
+                FROM dbo.ProductRecipes poultryRecipe
+                WHERE poultryRecipe.ProductId = product.Id
+                  AND poultryRecipe.IsActive = 1
+                  AND LOWER(LTRIM(RTRIM(ISNULL(poultryRecipe.ManufacturingType, '')))) = 'poultry'
+              )
+          )
+          UPDATE recipe
+          SET recipe.TaxPercentage = @taxPercentage
+          OUTPUT INSERTED.Id INTO @UpdatedRecipes (Id)
+          FROM dbo.ProductRecipes recipe
+          INNER JOIN EligibleRecipes eligible
+            ON eligible.Id = recipe.Id
+           AND eligible.RowNumber = 1;
+
+          SELECT COUNT(*) AS updatedCount
+          FROM @UpdatedRecipes;
+        `);
+
+      const updatedCount = Number(result.recordset?.[0]?.updatedCount || 0);
+
+      return res.json({
+        success: true,
+        message: "تم تحديث نسبة الضريبة للمنتجات المصنعة غير الدواجن",
+        taxPercentage,
+        updatedCount,
+      });
+    } catch (error) {
+      return sendError(
+        res,
+        error,
+        "تعذر تحديث نسبة الضريبة للمنتجات المصنعة",
+      );
+    }
+  }
+
   static async getSharedData(req, res) {
     try {
       // كل الجداول الإدارية موجودة في retail حسب هيكل قاعدة البيانات عندك.
