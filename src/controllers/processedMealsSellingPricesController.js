@@ -108,7 +108,7 @@ const getCreatedBy = (req) => {
 };
 
 const sendError = (res, error, message) => {
-  console.error(`[processedMealsSellingPrices] ${message}`, error);
+  console.error(`[PizzaSellingPrices] ${message}`, error);
 
   return res.status(500).json({
     success: false,
@@ -223,11 +223,15 @@ const sellingPricesController = {
               ELSE CAST(0 AS BIT)
             END AS isMarginEligible,
 
+            -- ProductCurrentCosts.TotalCost يحتوي بالفعل على الخامات
+            -- والتعبئة والخدمة؛ لا نضيف أي مبلغ مرة أخرى هنا.
             currentCost.TotalCost AS totalCost,
             currentCost.OutputQuantity AS outputQuantity,
             currentCost.UnitCost AS unitCost,
             currentCost.EffectiveDate AS costEffectiveDate,
             currentCost.RecipeId AS recipeId,
+            ISNULL(recipe.ServiceAmount, 0) AS serviceAmount,
+            ISNULL(recipe.PackagingCostPerKg, 0) AS packagingCost,
 
             recipe.VersionNumber AS recipeVersion,
             recipe.OutputUnit AS recipeOutputUnit
@@ -284,7 +288,7 @@ const sellingPricesController = {
       const asOfDate = getAsOfDate(req);
 
       /*
-       * الالمنتجات المصنعه تعتمد على تكلفة التصنيع المسجلة في ProductCurrentCosts فقط.
+       * البيتزا تعتمد على تكلفة التصنيع المسجلة في ProductCurrentCosts فقط.
        * لا يتم جلب أسعار البورصة أو الموردين أو المعامل أو أي تكلفة إضافية.
        */
       const result = await pool
@@ -300,11 +304,13 @@ const sellingPricesController = {
             cp.ProductCategory AS productCategory,
             cp.BaseUnit AS baseUnit,
 
-            currentCost.UnitCost AS manufacturingUnitCost,
-            currentCost.TotalCost AS manufacturingTotalCost,
+            currentCost.UnitCost AS rawManufacturingUnitCost,
+            currentCost.TotalCost AS rawManufacturingTotalCost,
             currentCost.OutputQuantity AS manufacturingOutputQuantity,
             currentCost.EffectiveDate AS costEffectiveDate,
             currentCost.RecipeId AS recipeId,
+            ISNULL(recipe.ServiceAmount, 0) AS serviceAmount,
+            ISNULL(recipe.PackagingCostPerKg, 0) AS packagingCost,
             recipe.VersionNumber AS recipeVersion,
             recipe.OutputUnit AS recipeOutputUnit
 
@@ -342,15 +348,24 @@ const sellingPricesController = {
 
       const products = result.recordset.map((row) => {
         const rawUnitCost =
-          row.manufacturingUnitCost === null ||
-          row.manufacturingUnitCost === undefined
+          row.rawManufacturingUnitCost === null ||
+          row.rawManufacturingUnitCost === undefined
             ? null
-            : Number(row.manufacturingUnitCost);
+            : Number(row.rawManufacturingUnitCost);
 
-        const manufacturingCost =
-          rawUnitCost !== null && Number.isFinite(rawUnitCost)
-            ? Math.ceil(rawUnitCost)
-            : null;
+        const serviceAmount = toNumber(row.serviceAmount, 0);
+        const packagingCost = toNumber(row.packagingCost, 0);
+
+        // إجمالي ProductCurrentCosts.TotalCost محفوظ بالفعل شاملًا
+        // الخامات + التعبئة مرة واحدة + الخدمة مرة واحدة.
+        // لا نضيف الخدمة أو التعبئة مرة أخرى، ولا نحول الإجمالي إلى تكلفة كيلو.
+        const manufacturingTotalCost =
+          row.rawManufacturingTotalCost === null ||
+          row.rawManufacturingTotalCost === undefined
+            ? null
+            : toNumber(row.rawManufacturingTotalCost);
+
+        const manufacturingCost = manufacturingTotalCost;
 
         return {
           productId: Number(row.productId),
@@ -361,7 +376,7 @@ const sellingPricesController = {
           productCategory: row.productCategory,
           baseUnit: row.baseUnit,
 
-          // لا توجد بيانات بورصة أو موردين في تسعير الالمنتجات المصنعه.
+          // لا توجد بيانات بورصة أو موردين في تسعير البيتزا.
           exchange: null,
           suppliers: [],
           highestSupplier: null,
@@ -370,9 +385,12 @@ const sellingPricesController = {
             manufacturingCost === null
               ? null
               : {
-                  unitCost: manufacturingCost,
+                  // تكلفة الوحدة للتفاصيل فقط؛ أساس هامش الربح هو totalCost.
+                  unitCost: rawUnitCost,
                   rawUnitCost,
-                  totalCost: row.manufacturingTotalCost,
+                  serviceAmount,
+                  packagingCost,
+                  totalCost: manufacturingTotalCost,
                   outputQuantity: row.manufacturingOutputQuantity,
                   effectiveDate: row.costEffectiveDate,
                   recipeId: row.recipeId,
@@ -380,9 +398,17 @@ const sellingPricesController = {
                   outputUnit: row.recipeOutputUnit,
                 },
 
-          // التكلفة المعتمدة والمقربة لأعلى لأقرب جنيه صحيح.
-          highestCost: manufacturingCost,
+          // أساس هامش الربح هو إجمالي تكلفة التصنيع، وليس تكلفة الكيلو.
+          highestCost: manufacturingTotalCost,
           rawManufacturingCost: rawUnitCost,
+          rawManufacturingTotalCost:
+            row.rawManufacturingTotalCost === null ||
+            row.rawManufacturingTotalCost === undefined
+              ? null
+              : toNumber(row.rawManufacturingTotalCost),
+          manufacturingTotalCost,
+          serviceAmount,
+          packagingCost,
           costEffectiveDate: row.costEffectiveDate,
           recipeId: row.recipeId,
         };

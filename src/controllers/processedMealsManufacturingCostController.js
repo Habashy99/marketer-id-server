@@ -2496,7 +2496,7 @@ class processedMealsManufacturingCostController {
       if (!Number.isFinite(packagingCostPerKg) || packagingCostPerKg < 0) {
         return res.status(400).json({
           success: false,
-          message: "تكلفة التعبئة لكل كيلو يجب أن تكون رقمًا صحيحًا غير سالب",
+          message: "مبلغ التعبئة الثابت يجب أن يكون رقمًا غير سالب",
         });
       }
 
@@ -2800,15 +2800,18 @@ class processedMealsManufacturingCostController {
         });
       }
 
-      // تكلفة كيلو الخامات فقط
-      const rawMaterialsCostPerKg = rawMaterialsTotalCost / totalQuantity;
+      // التعبئة والخدمة مبالغ ثابتة تضاف مرة واحدة إلى إجمالي تكلفة المنتج.
+      // لا يتم ضرب أي منهما في وزن أو كمية الإنتاج.
+      const packagingTotalCost = Math.max(0, toNumber(packagingCostPerKg));
+      const serviceTotalCost = Math.max(0, toNumber(serviceAmount));
 
-      // تكلفة الكيلو النهائية بعد إضافة التعبئة
-      const unitCost = rawMaterialsCostPerKg + packagingCostPerKg;
+      // إجمالي التكلفة = الخامات + التعبئة مرة واحدة + الخدمة مرة واحدة.
+      // الضريبة مستبعدة من إجمالي التكلفة حاليًا.
+      const totalCost =
+        rawMaterialsTotalCost + packagingTotalCost + serviceTotalCost;
 
-      // إجمالي التكلفة يظل تكلفة الخامات فقط
-      // لا نضرب تكلفة التعبئة في الوزن هنا
-      const totalCost = rawMaterialsTotalCost;
+      // تكلفة الكيلو النهائية = إجمالي تكلفة المنتج / إجمالي كمية الإنتاج.
+      const unitCost = totalCost / totalQuantity;
 
       const legacyProfitMargin = 0;
       const legacySellingPrice = unitCost;
