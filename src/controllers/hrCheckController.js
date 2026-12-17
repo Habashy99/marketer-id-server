@@ -1,5 +1,6 @@
 
 import crypto from "node:crypto";
+import { Agent } from "undici";
 
 const HR_API_BASE_URL = process.env.HR_API_BASE_URL;
 const HR_AES_KEY = process.env.HR_AES_KEY;
@@ -30,6 +31,17 @@ function validateConfiguration() {
 }
 
 /* -------------------------------------------------------------------------- */
+/* HR HTTPS Dispatcher                                                         */
+/* -------------------------------------------------------------------------- */
+
+// تجاهل التحقق من شهادة SSL لاتصال HR فقط.
+const hrDispatcher = new Agent({
+  connect: {
+    rejectUnauthorized: false,
+  },
+});
+
+/* -------------------------------------------------------------------------- */
 /* Encryption                                                                  */
 /* -------------------------------------------------------------------------- */
 
@@ -45,7 +57,6 @@ function encryptNationalId(nationalId) {
     cipher.final(),
   ]);
 
-  // Base64 خام، وURLSearchParams يتولى URL Encoding.
   return encrypted.toString("base64");
 }
 
@@ -177,11 +188,16 @@ async function checkEmployeeByNationalId(nationalId) {
 
   const response = await fetch(url.toString(), {
     method: "POST",
+
+    // تجاهل شهادة SSL في طلب HR فقط.
+    dispatcher: hrDispatcher,
+
     headers: {
       "X-Timestamp": timestamp,
       "X-Signature": signature,
       Accept: "application/json, text/plain, */*",
     },
+
     signal: AbortSignal.timeout(20000),
   });
 
@@ -219,7 +235,6 @@ async function checkEmployeeByNationalId(nationalId) {
   }
 
   const startWorkDate = normalizeDate(employee.EmpStartWork);
-
   const fireDate = normalizeDate(employee.EmpFireDate);
 
   const hrStatus = evaluateHrStatus(fireDate);
