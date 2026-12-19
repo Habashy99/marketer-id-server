@@ -1,6 +1,6 @@
 
 import crypto from "node:crypto";
-import { Agent } from "undici";
+import { Agent, fetch as hrFetch } from "undici";
 
 const HR_API_BASE_URL = process.env.HR_API_BASE_URL;
 const HR_AES_KEY = process.env.HR_AES_KEY;
@@ -31,7 +31,7 @@ function validateConfiguration() {
 }
 
 /* -------------------------------------------------------------------------- */
-/* HR HTTPS Dispatcher                                                         */
+/* HR HTTPS Dispatcher                                                        */
 /* -------------------------------------------------------------------------- */
 
 // تجاهل التحقق من شهادة SSL لاتصال HR فقط.
@@ -42,7 +42,7 @@ const hrDispatcher = new Agent({
 });
 
 /* -------------------------------------------------------------------------- */
-/* Encryption                                                                  */
+/* Encryption                                                                 */
 /* -------------------------------------------------------------------------- */
 
 function encryptNationalId(nationalId) {
@@ -61,7 +61,7 @@ function encryptNationalId(nationalId) {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Decryption                                                                  */
+/* Decryption                                                                 */
 /* -------------------------------------------------------------------------- */
 
 function decryptResponse(encryptedResponse) {
@@ -80,7 +80,7 @@ function decryptResponse(encryptedResponse) {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Signature                                                                   */
+/* Signature                                                                  */
 /* -------------------------------------------------------------------------- */
 
 function generateSignature(timestamp, method, requestPath) {
@@ -94,7 +94,7 @@ function generateSignature(timestamp, method, requestPath) {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Response Normalization                                                      */
+/* Response Normalization                                                     */
 /* -------------------------------------------------------------------------- */
 
 function normalizeHrResponse(data) {
@@ -122,7 +122,7 @@ function normalizeDate(value) {
 }
 
 /* -------------------------------------------------------------------------- */
-/* HR Status                                                                   */
+/* HR Status                                                                  */
 /* -------------------------------------------------------------------------- */
 
 function evaluateHrStatus(fireDate) {
@@ -155,7 +155,7 @@ function evaluateHrStatus(fireDate) {
 }
 
 /* -------------------------------------------------------------------------- */
-/* HR Check                                                                    */
+/* HR Check                                                                   */
 /* -------------------------------------------------------------------------- */
 
 async function checkEmployeeByNationalId(nationalId) {
@@ -186,7 +186,8 @@ async function checkEmployeeByNationalId(nationalId) {
     requestPath,
   );
 
-  const response = await fetch(url.toString(), {
+  // استخدام fetch من نفس إصدار undici المستخدم في Agent.
+  const response = await hrFetch(url.toString(), {
     method: "POST",
 
     // تجاهل شهادة SSL في طلب HR فقط.
@@ -255,7 +256,7 @@ async function checkEmployeeByNationalId(nationalId) {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Controller                                                                  */
+/* Controller                                                                 */
 /* -------------------------------------------------------------------------- */
 
 const HrCheckController = {
@@ -275,7 +276,7 @@ const HrCheckController = {
       console.error("HR check error:", {
         message: error.message,
         cause: error.cause?.message,
-        code: error.cause?.code,
+        code: error.code,
         name: error.name,
       });
 
