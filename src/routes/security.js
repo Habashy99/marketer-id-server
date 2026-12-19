@@ -13,6 +13,7 @@ import {
   updateSecurityPermit,
   deleteSecurityRecord,
   checkSecurityNationalId,
+  getNextSecurityPermitNumber,
 
   // Security dashboard
   getSecurityDashboardStats,
@@ -27,90 +28,35 @@ import {
 
 const router = express.Router();
 
-/* -------------------------------------------------------------------------- */
-/* Authentication                                                             */
-/* -------------------------------------------------------------------------- */
-
 router.use(authMiddleware);
 
-/* -------------------------------------------------------------------------- */
-/* Security Dashboard                                                         */
-/* -------------------------------------------------------------------------- */
+/* Security Dashboard */
+router.get("/dashboard/stats", requirePermission(41), getSecurityDashboardStats);
 
-router.get(
-  "/dashboard/stats",
-  requirePermission(41),
-  getSecurityDashboardStats,
-);
-
-/* -------------------------------------------------------------------------- */
-/* Coordinator Security Review                                                */
-/* -------------------------------------------------------------------------- */
-
+/* Coordinator Security Review */
 router.get("/coordinators", requirePermission(35), getSecurityCoordinators);
-
-router.post(
-  "/import-coordinators",
-  requirePermission(34),
-  importSecurityCoordinators,
-);
-
+router.post("/import-coordinators", requirePermission(34), importSecurityCoordinators);
 router.put("/:id", requirePermission(36), updateSecurityRecord);
 
-/* -------------------------------------------------------------------------- */
-/* Security Records                                                           */
-/* -------------------------------------------------------------------------- */
-
+/* Security Records */
 router.get("/", requirePermission(35), getSecurityRecords);
-
-router.get(
-  "/national-id/:nationalId",
-  requirePermission(35),
-  getSecurityByNationalId,
-);
-
+router.get("/national-id/:nationalId", requirePermission(35), getSecurityByNationalId);
 router.post("/", requirePermission(34), createSecurityRecord);
 
-/* -------------------------------------------------------------------------- */
-/* Update Security Records                                                    */
-/* -------------------------------------------------------------------------- */
+/* Permit number suggestion */
+router.get("/permits/next-number", requirePermission(35), getNextSecurityPermitNumber);
 
-router.put(
-  "/national-id/:nationalId",
-  requirePermission(36),
-  updateSecurityRecord,
-);
-
-router.put(
-  "/incidents/:incidentId",
-  requirePermission(36),
-  updateSecurityIncident,
-);
-
+/* Update Security Records */
+router.put("/national-id/:nationalId", requirePermission(36), updateSecurityRecord);
+router.put("/incidents/:incidentId", requirePermission(36), updateSecurityIncident);
 router.put("/permits/:permitId", requirePermission(36), updateSecurityPermit);
 
-/* -------------------------------------------------------------------------- */
-/* Delete Security Records                                                    */
-/* -------------------------------------------------------------------------- */
+/* Delete Security Records */
+router.delete("/national-id/:nationalId", requirePermission(37), deleteSecurityRecord);
 
-router.delete(
-  "/national-id/:nationalId",
-  requirePermission(37),
-  deleteSecurityRecord,
-);
-
-/* -------------------------------------------------------------------------- */
-/* National ID Validation                                                     */
-/* -------------------------------------------------------------------------- */
-
+/* National ID Validation */
 router.get("/check-national-id/:nationalId", checkSecurityNationalId);
-
-router.post(
-  "/:personId/incidents",
-  requirePermission(36),
-  createSecurityIncident,
-);
-
+router.post("/:personId/incidents", requirePermission(36), createSecurityIncident);
 router.post("/:personId/permits", requirePermission(36), createSecurityPermit);
 
 export default router;

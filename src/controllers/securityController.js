@@ -312,6 +312,95 @@ function bindIncident(request, body) {
   );
 }
 
+// Serializes permit-number allocation and validates custom numbers in the same transaction.
+async function lockPermitNumberSequence(transaction) {
+  const lockResult = await new sql.Request(transaction)
+    .input("resource", sql.NVarChar(255), "security_permit_number_sequence")
+    .query(`
+      DECLARE @lockResult INT;
+      EXEC @lockResult = sys.sp_getapplock
+        @Resource = @resource,
+        @LockMode = 'Exclusive',
+        @LockOwner = 'Transaction',
+        @LockTimeout = 15000;
+      SELECT @lockResult AS lock_result;
+    `);
+
+  if (Number(lockResult.recordset?.[0]?.lock_result) < 0) {
+    throw new Error("تعذر حجز ترقيم التصاريح. حاول مرة أخرى.");
+  }
+}
+
+async function getNextPermitNumberFromTransaction(transaction) {
+  const result = await new sql.Request(transaction).query(`
+    SELECT MAX(TRY_CONVERT(BIGINT, LTRIM(RTRIM(permit_number)))) AS max_number
+    FROM dbo.security_permits WITH (UPDLOCK, HOLDLOCK)
+    WHERE TRY_CONVERT(BIGINT, LTRIM(RTRIM(permit_number))) BETWEEN 46197 AND 49999;
+  `);
+
+  const nextNumber = Math.max(46197, Number(result.recordset?.[0]?.max_number) || 0) + 1;
+  if (nextNumber > 49999) {
+    const error = new Error("وصل ترقيم التصاريح إلى الحد الأقصى للنطاق الحالي لترقيم التصاريح.");
+    error.statusCode = 400;
+    throw error;
+  }
+  return String(nextNumber);
+}
+
+async function resolvePermitNumber(transaction, requestedNumber, excludePermitId = null) {
+  await lockPermitNumberSequence(transaction);
+
+  const permitNumber = clean(requestedNumber) || await getNextPermitNumberFromTransaction(transaction);
+
+  if (!/^\d{1,5}$/.test(permitNumber)) {
+    const error = new Error("رقم التصريح يجب أن يحتوي على أرقام فقط.");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const duplicateRequest = new sql.Request(transaction)
+    .input("permitNumber", sql.NVarChar(50), permitNumber);
+
+  let excludeSql = "";
+  if (excludePermitId !== null) {
+    duplicateRequest.input("excludePermitId", sql.Int, excludePermitId);
+    excludeSql = "AND id <> @excludePermitId";
+  }
+
+  const duplicate = await duplicateRequest.query(`
+    SELECT TOP 1 id
+    FROM dbo.security_permits WITH (UPDLOCK, HOLDLOCK)
+    WHERE LTRIM(RTRIM(permit_number)) = @permitNumber
+    ${excludeSql};
+  `);
+
+  if (duplicate.recordset.length) {
+    const error = new Error("رقم التصريح مستخدم بالفعل. اختر رقمًا آخر.");
+    error.statusCode = 409;
+    throw error;
+  }
+
+  return permitNumber;
+}
+
+export async function getNextSecurityPermitNumber(req, res) {
+  try {
+    const pool = await retailPoolPromise;
+    const result = await pool.request().query(`
+      SELECT MAX(TRY_CONVERT(BIGINT, LTRIM(RTRIM(permit_number)))) AS max_number
+      FROM dbo.security_permits
+      WHERE TRY_CONVERT(BIGINT, LTRIM(RTRIM(permit_number))) BETWEEN 46197 AND 49999;
+    `);
+    const nextNumber = Math.max(46197, Number(result.recordset?.[0]?.max_number) || 0) + 1;
+    if (nextNumber > 49999) {
+      return res.status(400).json({ success: false, message: "وصل ترقيم التصاريح إلى الحد الأقصى للنطاق الحالي لترقيم التصاريح." });
+    }
+    return res.json({ success: true, permit_number: String(nextNumber) });
+  } catch (error) {
+    return sendServerError(res, error, "تجهيز رقم التصريح التالي");
+  }
+}
+
 function bindPermit(request, body) {
   request.input("permitNumber", sql.NVarChar(50), clean(body.permit_number));
 
@@ -343,12 +432,12 @@ function hasIncidentData(body) {
 }
 
 function hasPermitData(body) {
+  // A permit is created only when actual permit details are supplied.
+  // Notes alone must not create an otherwise empty permit.
   return Boolean(
-    clean(body.permit_number) ||
     clean(body.permit_company_name) ||
     clean(body.permit_issue_date) ||
-    clean(body.permit_branch) ||
-    clean(body.permit_notes),
+    clean(body.permit_branch),
   );
 }
 
@@ -1963,10 +2052,13 @@ export async function createSecurityRecord(req, res) {
 
     /* ---------------------------- Insert Permit --------------------------- */
 
+    let generatedPermitNumber = null;
+
     if (hasPermitData(body)) {
+      generatedPermitNumber = await resolvePermitNumber(transaction, body.permit_number);
       const permitRequest = new sql.Request(transaction);
 
-      bindPermit(permitRequest, body);
+      bindPermit(permitRequest, { ...body, permit_number: generatedPermitNumber });
 
       permitRequest.input("personId", sql.Int, personId);
 
@@ -2010,10 +2102,15 @@ export async function createSecurityRecord(req, res) {
       guarantor_national_id_number: clean(body.guarantor_national_id_number),
       security_status: securityStatus,
       file_type: fileType,
+      permit_number: generatedPermitNumber,
       synchronization,
     });
   } catch (error) {
     await rollbackSafely(transaction);
+
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
 
     if (error.number === 2601 || error.number === 2627) {
       return res.status(409).json({
@@ -2414,7 +2511,8 @@ export async function updateSecurityPermit(req, res) {
     ).query(`
         SELECT
           pm.id,
-          pm.security_person_id
+          pm.security_person_id,
+          pm.permit_number
         FROM dbo.security_permits pm WITH (UPDLOCK, HOLDLOCK)
         INNER JOIN dbo.security_persons p
           ON p.id = pm.security_person_id
@@ -2435,10 +2533,17 @@ export async function updateSecurityPermit(req, res) {
 
     const personId = existing.recordset[0].security_person_id;
 
+    const updatedPermitNumber = await resolvePermitNumber(
+      transaction,
+      req.body?.permit_number ?? existing.recordset[0].permit_number,
+      permitId,
+    );
+
     const updateRequest = new sql.Request(transaction);
 
     bindPermit(updateRequest, {
       ...req.body,
+      permit_number: updatedPermitNumber,
       permit_notes: req.body?.permit_notes ?? req.body?.notes,
     });
 
@@ -2468,7 +2573,9 @@ export async function updateSecurityPermit(req, res) {
     });
   } catch (error) {
     await rollbackSafely(transaction);
-
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
     return sendServerError(res, error, "تعديل التصريح");
   }
 }
@@ -2614,13 +2721,6 @@ export async function createSecurityPermit(req, res) {
     });
   }
 
-  if (!clean(body.permit_number)) {
-    return res.status(400).json({
-      success: false,
-      message: "رقم التصريح مطلوب.",
-    });
-  }
-
   if (!permitDate || !parseDate(permitDate)) {
     return res.status(400).json({
       success: false,
@@ -2655,9 +2755,10 @@ export async function createSecurityPermit(req, res) {
       });
     }
 
+    const generatedPermitNumber = await resolvePermitNumber(transaction, body.permit_number);
     const permitRequest = new sql.Request(transaction);
 
-    bindPermit(permitRequest, body);
+    bindPermit(permitRequest, { ...body, permit_number: generatedPermitNumber });
     permitRequest.input("personId", sql.Int, personId);
 
     const result = await permitRequest.query(`
@@ -2687,10 +2788,14 @@ export async function createSecurityPermit(req, res) {
       success: true,
       message: "تمت إضافة التصريح بنجاح.",
       permit_id: result.recordset[0].id,
+      permit_number: generatedPermitNumber,
       person_id: personId,
     });
   } catch (error) {
     await rollbackSafely(transaction);
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
     return sendServerError(res, error, "إضافة التصريح");
   }
 }
