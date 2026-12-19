@@ -42,7 +42,7 @@ const OPEN_FOR_SALE_FILTER = `
 
 const fishProfitMarginsController = {
   // ------------------------------------------------------------
-  // جلب كل الباركودات المفتوحة للبيع للكارتة
+  // جلب كل الباركودات المفتوحة للبيع للكارتة واسم الصنف
   // ------------------------------------------------------------
 
   getAllBarcodes: async (req, res) => {
@@ -58,7 +58,25 @@ const fishProfitMarginsController = {
 
       const retailPool = await retailPoolPromise;
 
-      // 1. جلب الباركودات المفتوحة للبيع وأسعارها من Retail.
+      // 1. جلب اسم الصنف من جدول الأصناف.
+
+      const itemResult = await retailPool
+        .request()
+        .input("itemean", sql.VarChar(13), itemean)
+        .query(`
+          SELECT TOP (1)
+            LTRIM(RTRIM(a_name)) AS ItemName
+
+          FROM dbo.sys_item
+
+          WHERE LTRIM(RTRIM(itemean)) = @itemean;
+        `);
+
+      const itemName = cleanText(
+        itemResult.recordset?.[0]?.ItemName,
+      );
+
+      // 2. جلب الباركودات المفتوحة للبيع وأسعارها من Retail.
 
       const barcodeResult = await retailPool
         .request()
@@ -99,12 +117,16 @@ const fishProfitMarginsController = {
         return res.json({
           success: true,
           itemean,
+          item: {
+            ItemName: itemName,
+          },
+          itemName,
           count: 0,
           barcodes: [],
         });
       }
 
-      // 2. تحميل ربط الجزل بالسمكة الكاملة من Retail DB.
+      // 3. تحميل ربط الجزل بالسمكة الكاملة من Retail DB.
 
       const mappingResult = await retailPool
         .request()
@@ -136,7 +158,7 @@ const fishProfitMarginsController = {
         }
       }
 
-      // 3. تحميل أحدث دفعة تكاليف للسمك الكامل.
+      // 4. تحميل أحدث دفعة تكاليف للسمك الكامل.
       // تشمل الملاحظات الخاصة بكل باركود.
 
       const batchResult = await retailPool
@@ -181,7 +203,7 @@ const fishProfitMarginsController = {
         latestBatchCosts.set(cleanText(row.Barcode), row);
       }
 
-      // 4. تحميل أسعار تكلفة Retail للسمك الكامل.
+      // 5. تحميل أسعار تكلفة Retail للسمك الكامل.
       // تستخدم فقط كقيمة احتياطية للتكلفة.
 
       const retailCostResult = await retailPool
@@ -214,7 +236,7 @@ const fishProfitMarginsController = {
         }
       }
 
-      // 5. ربط كل باركود بالسمكة الكاملة وإرجاع الأسعار.
+      // 6. ربط كل باركود بالسمكة الكاملة وإرجاع الأسعار.
 
       const enrichedBarcodes = barcodes.map((row) => {
         const barcode = cleanText(row.Barcode);
@@ -263,6 +285,10 @@ const fishProfitMarginsController = {
       return res.json({
         success: true,
         itemean,
+        item: {
+          ItemName: itemName,
+        },
+        itemName,
         count: enrichedBarcodes.length,
         barcodes: enrichedBarcodes,
       });
