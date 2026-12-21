@@ -196,6 +196,42 @@ const getMappedFullBarcodes = async (itemean) => {
     .filter(Boolean);
 };
 
+const getMappedFilletBarcodesByFull = async (itemean) => {
+  const pool = await retailPoolPromise;
+
+  const result = await pool
+    .request()
+    .input("itemean", sql.VarChar(13), itemean)
+    .query(`
+      SELECT
+        LTRIM(RTRIM(g.FullBarcode)) AS FullBarcode,
+        LTRIM(RTRIM(gi.FilletBarcode)) AS FilletBarcode
+      FROM dbo.FishBarcodeGroups AS g
+      INNER JOIN dbo.FishBarcodeGroupItems AS gi
+        ON gi.GroupId = g.Id
+      WHERE LTRIM(RTRIM(g.Iteamean)) = @itemean
+        AND NULLIF(LTRIM(RTRIM(g.FullBarcode)), '') IS NOT NULL
+        AND NULLIF(LTRIM(RTRIM(gi.FilletBarcode)), '') IS NOT NULL
+      ORDER BY
+        LTRIM(RTRIM(g.FullBarcode)),
+        LTRIM(RTRIM(gi.FilletBarcode));
+    `);
+
+  const mapped = new Map();
+
+  for (const row of result.recordset ?? []) {
+    const fullBarcode = cleanText(row.FullBarcode);
+    const filletBarcode = cleanText(row.FilletBarcode);
+
+    if (!fullBarcode || !filletBarcode) continue;
+
+    if (!mapped.has(fullBarcode)) mapped.set(fullBarcode, []);
+    mapped.get(fullBarcode).push(filletBarcode);
+  }
+
+  return mapped;
+};
+
 const getEnteredByCode = (req) => {
   const user = req.user ?? req.auth ?? {};
 
@@ -268,10 +304,23 @@ const fishPricingController = {
             )
           : barcodes;
 
+      const mappedFilletBarcodesByFull =
+        fishTypeCode === "whole"
+          ? await getMappedFilletBarcodesByFull(itemean)
+          : new Map();
+
       const selection = selectBarcodes(
         requestedCosts,
         availableBarcodes,
       );
+
+      selection.selected = selection.selected.map((row) => ({
+        ...row,
+        RetailPrice:
+          row.RetailPrice ?? row.retailPrice ?? row.Retailprice ?? null,
+        FilletBarcodes:
+          mappedFilletBarcodesByFull.get(cleanText(row.Barcode)) ?? [],
+      }));
 
       return res.json({
         success: true,
@@ -293,7 +342,9 @@ const fishPricingController = {
             entryDate: row.BarcodeEntryDate,
             transdate: row.LastTransactionDate,
             costPrice: row.CostPrice,
-            retailPrice: row.RetailPrice,
+            retailPrice: row.RetailPrice ?? row.retailPrice ?? row.Retailprice ?? null,
+            filletBarcodes:
+              mappedFilletBarcodesByFull.get(cleanText(row.Barcode)) ?? [],
             transid: row.TransId,
           })),
         },
@@ -449,12 +500,23 @@ const fishPricingController = {
             bi.NewCostPrice,
             bi.SelectionType,
             bi.Notes,
-            bi.CreatedAt AS ItemCreatedAt
+            bi.CreatedAt AS ItemCreatedAt,
+            mapped.FilletBarcodes
           FROM dbo.FishCostBatches AS b
           INNER JOIN dbo.FishTypes AS ft
             ON ft.Id = b.FishTypeId
           INNER JOIN dbo.FishCostBatchItems AS bi
             ON bi.BatchId = b.Id
+          OUTER APPLY (
+            SELECT
+              STRING_AGG(LTRIM(RTRIM(gi.FilletBarcode)), ',')
+                AS FilletBarcodes
+            FROM dbo.FishBarcodeGroups AS g
+            INNER JOIN dbo.FishBarcodeGroupItems AS gi
+              ON gi.GroupId = g.Id
+            WHERE LTRIM(RTRIM(g.Iteamean)) = LTRIM(RTRIM(b.Iteamean))
+              AND LTRIM(RTRIM(g.FullBarcode)) = LTRIM(RTRIM(bi.Barcode))
+          ) AS mapped
           WHERE LTRIM(RTRIM(b.Iteamean)) = @itemean
             AND ft.Code = @fishTypeCode
           ORDER BY
@@ -463,11 +525,26 @@ const fishPricingController = {
             bi.CostNumber ASC;
         `);
 
+      const history = (result.recordset ?? []).map((row) => {
+        const rawFilletBarcodes = row.FilletBarcodes;
+        const filletBarcodes = Array.isArray(rawFilletBarcodes)
+          ? rawFilletBarcodes
+          : String(rawFilletBarcodes ?? "")
+              .split(",")
+              .map((barcode) => cleanText(barcode))
+              .filter(Boolean);
+
+        return {
+          ...row,
+          FilletBarcodes: [...new Set(filletBarcodes)],
+        };
+      });
+
       return res.json({
         success: true,
         itemean,
         fishTypeCode,
-        history: result.recordset ?? [],
+        history,
       });
     } catch (error) {
       console.error("get fish cost history error:", error);

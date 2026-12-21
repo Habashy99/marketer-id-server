@@ -96,7 +96,7 @@ const calculateSellingPrice = (
   );
 };
 
-// إنشاء ملف Excel: صف واحد لكل باركود، والفئات السبعة أعمدة ثابتة.
+// إنشاء ملف Excel.
 const createExcelFile = async ({
   rows,
   reportDate,
@@ -108,7 +108,7 @@ const createExcelFile = async ({
 
   sheet.name("تغييرات أسعار البيع");
 
-  const lastColumn = "M";
+  const lastColumn = "N";
 
   // العنوان الرئيسي.
   sheet.range(`A1:${lastColumn}1`).merged(true);
@@ -152,7 +152,7 @@ const createExcelFile = async ({
   sheet.range(`A3:${lastColumn}3`).merged(true);
 
   sheet.cell("A3").value(
-    `عدد الكارتات التي تم تسجيل تكلفتها اليوم: ${cardCount}     |     عدد الباركودات التي تغيّر سعرها: ${rows.length}`,
+    `عدد الكارتات التي تم تسجيل تكلفتها اليوم: ${cardCount}     |     عدد الباركودات المصدرة: ${rows.length}`,
   );
 
   sheet.range(`A3:${lastColumn}3`).style({
@@ -170,7 +170,8 @@ const createExcelFile = async ({
   // عناوين الأعمدة.
   const headers = [
     "كارتة الصنف",
-    "باركود الصنف",
+    "باركود السمك الكامل",
+    "باركود الجزل",
     "اسم الصنف",
     "التكلفة",
     "سعر البيع الحالي",
@@ -205,13 +206,15 @@ const createExcelFile = async ({
 
   sheet.row(headerRow).height(34);
 
-  // كتابة صف واحد لكل باركود.
+  // كتابة صف لكل باركود:
+  // السمكة الكاملة في صف، وكل باركود جزل في صف مستقل تحتها.
   rows.forEach((row, index) => {
     const excelRow = headerRow + index + 1;
 
     const values = [
       row.Iteamean,
-      row.Barcode,
+      row.FullBarcode,
+      row.FilletBarcode || "",
       row.ItemName,
       formatNumber(row.CostPrice, 3),
       formatNumber(row.CurrentSellingPrice, 2),
@@ -228,6 +231,13 @@ const createExcelFile = async ({
     values.forEach((value, columnIndex) => {
       sheet.cell(excelRow, columnIndex + 1).value(value);
     });
+
+    // تمييز صف الجزل.
+    if (row.IsFillet) {
+      sheet.range(`A${excelRow}:${lastColumn}${excelRow}`).style({
+        fill: "FFF2CC",
+      });
+    }
   });
 
   if (rows.length) {
@@ -246,7 +256,6 @@ const createExcelFile = async ({
       },
     });
 
-    // تنسيق الصفوف بالتبادل.
     for (
       let row = headerRow + 1;
       row <= lastRow;
@@ -261,9 +270,9 @@ const createExcelFile = async ({
       }
     }
 
-    // تمييز أعمدة أسعار البيع للفئات السبعة.
+    // تمييز أسعار الفئات السبعة.
     sheet.range(
-      `F${headerRow + 1}:L${lastRow}`,
+      `G${headerRow + 1}:M${lastRow}`,
     ).style({
       bold: true,
       fontColor: "008000",
@@ -272,14 +281,23 @@ const createExcelFile = async ({
 
     // تنسيق التكلفة وسعر البيع الحالي.
     sheet.range(
-      `D${headerRow + 1}:E${lastRow}`,
+      `E${headerRow + 1}:F${lastRow}`,
     ).style({
       numberFormat: "#,##0.00",
     });
 
+    // تنسيق عمود باركود الجزل.
+    sheet.range(
+      `C${headerRow + 1}:C${lastRow}`,
+    ).style({
+      horizontalAlignment: "center",
+      verticalAlignment: "center",
+      wrapText: true,
+    });
+
     // تنسيق عمود الملاحظات.
     sheet.range(
-      `M${headerRow + 1}:M${lastRow}`,
+      `N${headerRow + 1}:N${lastRow}`,
     ).style({
       horizontalAlignment: "right",
       verticalAlignment: "center",
@@ -291,31 +309,32 @@ const createExcelFile = async ({
   const columnWidths = {
     A: 16,
     B: 22,
-    C: 30,
-    D: 14,
-    E: 17,
+    C: 22,
+    D: 30,
+    E: 14,
     F: 17,
     G: 17,
     H: 17,
     I: 19,
     J: 17,
     K: 17,
-    L: 15,
-    M: 35,
+    L: 17,
+    M: 17,
+    N: 35,
   };
 
   Object.entries(columnWidths).forEach(([column, width]) => {
     sheet.column(column).width(width);
   });
 
-  // تثبيت بيانات الصنف أثناء التمرير.
-  sheet.freezePanes(5, 3);
+  sheet.freezePanes(5, 4);
 
   return workbook.outputAsync();
 };
 
 const fishSellingExportController = {
-  // تصدير تغييرات أسعار الباركودات المسجلة مباشرة في Batch اليوم فقط.
+  // تصدير كل الباركودات المسجلة في دفعات اليوم،
+  // مع إضافة باركودات الجزل المرتبطة بالسمك الكامل.
   exportChangedPrices: async (req, res) => {
     try {
       const pool = await retailPoolPromise;
@@ -323,54 +342,38 @@ const fishSellingExportController = {
       const today = getTodayDateValue();
       const reportDate = getTodayDate();
 
-      // 1. جلب أحدث Batch لكل كارتة ولكل نوع سمك اليوم.
+      // 1. جلب كل دفعات اليوم.
+      // لا نستخدم ROW_NUMBER هنا حتى لا تختفي دفعة أقدم
+      // إذا كان لها باركود مختلف عن الدفعة الأحدث.
       const batchesResult = await pool
         .request()
         .input("today", sql.Date, today)
         .query(`
-          WITH TodayBatches AS (
-            SELECT
-              b.Id AS BatchId,
-              LTRIM(RTRIM(b.Iteamean)) AS Iteamean,
-              b.FishTypeId,
-              ft.Code AS FishTypeCode,
-              b.CreatedAt,
-
-              ROW_NUMBER() OVER (
-                PARTITION BY b.Iteamean, b.FishTypeId
-                ORDER BY b.CreatedAt DESC, b.Id DESC
-              ) AS RowNumber
-
-            FROM dbo.FishCostBatches AS b
-
-            INNER JOIN dbo.FishTypes AS ft
-              ON ft.Id = b.FishTypeId
-
-            WHERE CAST(b.CreatedAt AS DATE) = @today
-          )
-
           SELECT
-            tb.BatchId,
-            tb.Iteamean,
-            tb.FishTypeId,
-            tb.FishTypeCode,
-            tb.CreatedAt,
+            b.Id AS BatchId,
+            LTRIM(RTRIM(b.Iteamean)) AS Iteamean,
+            b.FishTypeId,
+            ft.Code AS FishTypeCode,
+            b.CreatedAt,
             LTRIM(RTRIM(bi.Barcode)) AS Barcode,
             bi.NewCostPrice,
             ISNULL(bi.Notes, '') AS Notes
 
-          FROM TodayBatches AS tb
+          FROM dbo.FishCostBatches AS b
+
+          INNER JOIN dbo.FishTypes AS ft
+            ON ft.Id = b.FishTypeId
 
           INNER JOIN dbo.FishCostBatchItems AS bi
-            ON bi.BatchId = tb.BatchId
+            ON bi.BatchId = b.Id
 
-          WHERE tb.RowNumber = 1
+          WHERE CAST(b.CreatedAt AS DATE) = @today
             AND NULLIF(LTRIM(RTRIM(bi.Barcode)), '') IS NOT NULL
 
           ORDER BY
-            tb.Iteamean,
-            tb.FishTypeCode,
-            tb.CreatedAt DESC,
+            b.CreatedAt DESC,
+            b.Id DESC,
+            b.Iteamean,
             bi.Barcode;
         `);
 
@@ -386,12 +389,13 @@ const fishSellingExportController = {
         });
       }
 
-      // 2. تجميع الباركودات المسجلة مباشرة حسب الكارتة والنوع.
+      // 2. تجميع التكلفة حسب الكارتة والنوع والباركود.
       const cardsMap = new Map();
 
       for (const row of batchRows) {
         const itemean = cleanText(row.Iteamean);
         const barcode = cleanText(row.Barcode);
+
         const fishTypeCode = cleanText(
           row.FishTypeCode,
         ).toLowerCase();
@@ -420,6 +424,7 @@ const fishSellingExportController = {
           CostPrice: Number(row.NewCostPrice ?? 0),
           Notes: cleanText(row.Notes),
           CreatedAt: row.CreatedAt,
+          RegisteredAt: row.CreatedAt,
           BatchId: Number(row.BatchId),
           FishTypeCode: fishTypeCode,
         };
@@ -429,12 +434,12 @@ const fishSellingExportController = {
         }
       }
 
-      // 3. معالجة كل كارتة وتجميع أسعار الفئات في صف واحد لكل باركود.
-      const changedRowsMap = new Map();
+      // 3. معالجة كل كارتة.
+      const exportedRowsMap = new Map();
       const processedCards = new Set();
 
       for (const [itemean, card] of cardsMap.entries()) {
-        // الباركودات المسجلة مباشرة فقط، دون إضافة أي باركود مرتبط.
+        // جمع أحدث تكلفة لكل باركود من كل أنواع السمك.
         const directCosts = new Map();
 
         for (const costMap of card.CostsByType.values()) {
@@ -451,70 +456,216 @@ const fishSellingExportController = {
           continue;
         }
 
-        // 3.1 جلب بيانات الباركودات المسجلة فقط.
+        // 3.1 تجهيز الباركودات المسجلة في دفعات التكلفة.
+        const barcodeMap = new Map();
+
+        for (const [barcode, directCost] of directCosts.entries()) {
+          barcodeMap.set(barcode, {
+            Iteamean: itemean,
+            Barcode: barcode,
+            FullBarcode: barcode,
+            FilletBarcode: "",
+            IsFillet: false,
+            ItemName: itemean,
+            CurrentSellingPrice: 0,
+            CostPrice: Number(directCost.CostPrice ?? 0),
+            Notes: cleanText(directCost.Notes),
+            RegisteredAt: directCost.RegisteredAt ?? null,
+            BatchId: directCost.BatchId,
+          });
+        }
+
+        // 3.2 تحميل بيانات الباركودات من Retail.
+        // لا نعتمد على هذا الاستعلام في تحديد الباركودات
+        // التي تدخل التقرير؛ فهو لإحضار الاسم والسعر الحالي فقط.
         const barcodeResult = await pool
           .request()
           .input("itemean", sql.VarChar(13), itemean)
           .query(`
-            SELECT DISTINCT
-              LTRIM(RTRIM(iu.itemean)) AS Iteamean,
-              LTRIM(RTRIM(iu.barcode)) AS Barcode,
+            WITH BarcodeUnits AS (
+              SELECT
+                LTRIM(RTRIM(iu.itemean)) AS Iteamean,
+                LTRIM(RTRIM(iu.barcode)) AS Barcode,
 
+                CAST(ISNULL(iu.retailprice, 0) AS DECIMAL(18, 3))
+                  AS CurrentSellingPrice,
+
+                NULLIF(LTRIM(RTRIM(iu.flavour)), '') AS Flavour,
+
+                ROW_NUMBER() OVER (
+                  PARTITION BY
+                    LTRIM(RTRIM(iu.itemean)),
+                    LTRIM(RTRIM(iu.barcode))
+                  ORDER BY
+                    iu.transdate DESC,
+                    iu.unit DESC
+                ) AS RowNumber
+
+              FROM dbo.sys_item_units AS iu
+
+              WHERE LTRIM(RTRIM(iu.itemean)) = @itemean
+                AND NULLIF(LTRIM(RTRIM(iu.barcode)), '') IS NOT NULL
+                AND (iu.transid IS NULL OR iu.transid <> 9)
+            )
+
+            SELECT
+              bu.Iteamean,
+              bu.Barcode,
+              bu.Flavour,
               ISNULL(
                 NULLIF(LTRIM(RTRIM(si.a_name)), ''),
-                LTRIM(RTRIM(iu.itemean))
+                bu.Iteamean
               ) AS ItemName,
+              bu.CurrentSellingPrice
 
-              CAST(
-                ISNULL(iu.retailprice, 0)
-                AS DECIMAL(18, 3)
-              ) AS CurrentSellingPrice
-
-            FROM dbo.sys_item_units AS iu
-
-            INNER JOIN dbo.sys_item_flags AS f
-              ON LTRIM(RTRIM(f.itemean)) = LTRIM(RTRIM(iu.itemean))
-              AND f.unit = iu.unit
-              AND LTRIM(RTRIM(f.barcode)) = LTRIM(RTRIM(iu.barcode))
+            FROM BarcodeUnits AS bu
 
             LEFT JOIN dbo.sys_item AS si
-              ON LTRIM(RTRIM(si.itemean)) = LTRIM(RTRIM(iu.itemean))
+              ON LTRIM(RTRIM(si.itemean)) = bu.Iteamean
 
-            WHERE LTRIM(RTRIM(iu.itemean)) = @itemean
-              AND NULLIF(LTRIM(RTRIM(iu.barcode)), '') IS NOT NULL
-              AND (iu.transid IS NULL OR iu.transid <> 9)
-              AND f.f27 = 0
+            WHERE bu.RowNumber = 1
 
-            ORDER BY LTRIM(RTRIM(iu.barcode)) ASC;
+            ORDER BY bu.Barcode ASC;
           `);
 
-        const barcodeMap = new Map();
+        const retailBarcodeInfo = new Map();
 
         for (const row of barcodeResult.recordset ?? []) {
           const barcode = cleanText(row.Barcode);
-          const directCost = directCosts.get(barcode);
 
-          if (!directCost) {
-            continue;
-          }
+          if (!barcode) continue;
 
-          barcodeMap.set(barcode, {
-            Iteamean: itemean,
-            Barcode: barcode,
-            ItemName: cleanText(row.ItemName),
+          retailBarcodeInfo.set(barcode, {
+            ItemName: cleanText(row.ItemName) || itemean,
             CurrentSellingPrice: Number(
               row.CurrentSellingPrice ?? 0,
             ),
-            CostPrice: Number(directCost.CostPrice ?? 0),
-            Notes: cleanText(directCost.Notes),
+            Flavour: cleanText(row.Flavour),
           });
+
+          const barcodeData = barcodeMap.get(barcode);
+
+          if (barcodeData) {
+            barcodeData.ItemName =
+              cleanText(row.ItemName) || itemean;
+
+            barcodeData.CurrentSellingPrice = Number(
+              row.CurrentSellingPrice ?? 0,
+            );
+          }
         }
 
-        if (!barcodeMap.size) {
-          continue;
+        // 3.3 جلب ربط الجزل من Security DB.
+        const mappingResult = await pool
+          .request()
+          .input("itemean", sql.VarChar(13), itemean)
+          .query(`
+            SELECT
+              LTRIM(RTRIM(g.FullBarcode)) AS FullBarcode,
+              LTRIM(RTRIM(i.FilletBarcode)) AS FilletBarcode
+
+            FROM dbo.FishBarcodeGroups AS g
+
+            INNER JOIN dbo.FishBarcodeGroupItems AS i
+              ON i.GroupId = g.Id
+
+            WHERE LTRIM(RTRIM(g.Iteamean)) = @itemean
+              AND NULLIF(LTRIM(RTRIM(g.FullBarcode)), '') IS NOT NULL
+              AND NULLIF(LTRIM(RTRIM(i.FilletBarcode)), '') IS NOT NULL;
+          `);
+
+        // المفتاح: باركود السمكة الكاملة.
+        // القيمة: مجموعة باركودات الجزل التابعة لها.
+        const filletBarcodesByFull = new Map();
+
+        for (const mapping of mappingResult.recordset ?? []) {
+          const fullBarcode = cleanText(mapping.FullBarcode);
+          const filletBarcode = cleanText(mapping.FilletBarcode);
+
+          if (!fullBarcode || !filletBarcode) {
+            continue;
+          }
+
+          if (!filletBarcodesByFull.has(fullBarcode)) {
+            filletBarcodesByFull.set(fullBarcode, new Set());
+          }
+
+          filletBarcodesByFull
+            .get(fullBarcode)
+            .add(filletBarcode);
         }
 
-        // 3.2 جلب هوامش الفئات السبعة للباركودات المسجلة مباشرة.
+        // 3.4 تجهيز قائمة الباركودات التي سيتم حسابها.
+        // السمكة الكاملة تستخدم تكلفتها المسجلة.
+        // الجزل يرث تكلفة السمكة الكاملة المرتبطة به.
+        const sellingBarcodes = new Map();
+
+        for (const [fullBarcode, fullData] of barcodeMap.entries()) {
+          sellingBarcodes.set(
+            `${fullBarcode}::FULL`,
+            {
+              ...fullData,
+              FullBarcode: fullBarcode,
+              FilletBarcode: "",
+              IsFillet: false,
+              SellingBarcode: fullBarcode,
+              CostPrice: Number(fullData.CostPrice ?? 0),
+            },
+          );
+
+          const filletSet =
+            filletBarcodesByFull.get(fullBarcode);
+
+          if (!filletSet?.size) {
+            continue;
+          }
+
+          const sortedFillets = [...filletSet].sort(
+            (a, b) =>
+              a.localeCompare(b, "en", {
+                numeric: true,
+              }),
+          );
+
+          for (const filletBarcode of sortedFillets) {
+            const filletInfo =
+              retailBarcodeInfo.get(filletBarcode);
+
+            const filletName =
+              filletInfo?.ItemName &&
+              filletInfo.ItemName !== itemean
+                ? filletInfo.ItemName
+                : fullData.ItemName;
+
+            sellingBarcodes.set(
+              `${fullBarcode}::FILLET::${filletBarcode}`,
+              {
+                Iteamean: itemean,
+                FullBarcode: fullBarcode,
+                FilletBarcode: filletBarcode,
+                SellingBarcode: filletBarcode,
+                IsFillet: true,
+
+                ItemName: `${filletName} - جزل`,
+
+                CurrentSellingPrice: Number(
+                  filletInfo?.CurrentSellingPrice ?? 0,
+                ),
+
+                // تكلفة الجزل = تكلفة السمكة الكاملة المرتبطة.
+                CostPrice: Number(fullData.CostPrice ?? 0),
+
+                // ملاحظات وتاريخ وتسجيل التكلفة من السمكة الكاملة.
+                Notes: cleanText(fullData.Notes),
+                RegisteredAt: fullData.RegisteredAt,
+                BatchId: fullData.BatchId,
+              },
+            );
+          }
+        }
+
+        // 3.5 جلب هوامش الربح لكل الباركودات.
+        // يتم استخدام هامش الباركود نفسه، سواء كان كاملًا أو جزلًا.
         const marginsResult = await pool
           .request()
           .input("itemean", sql.VarChar(13), itemean)
@@ -541,84 +692,109 @@ const fishSellingExportController = {
           continue;
         }
 
-        let cardHasChanges = false;
+        // تجميع الهوامش حسب الباركود.
+        const marginsByBarcode = new Map();
 
         for (const margin of margins) {
           const barcode = cleanText(margin.Barcode);
-          const barcodeData = barcodeMap.get(barcode);
 
-          if (!barcodeData) {
+          if (!barcode) continue;
+
+          if (!marginsByBarcode.has(barcode)) {
+            marginsByBarcode.set(barcode, []);
+          }
+
+          marginsByBarcode.get(barcode).push(margin);
+        }
+
+        let cardHasChanges = false;
+
+        // 3.6 حساب سعر البيع لكل باركود مستقل.
+        for (const entry of sellingBarcodes.values()) {
+          const sellingBarcode = cleanText(
+            entry.SellingBarcode,
+          );
+
+          const barcodeMargins =
+            marginsByBarcode.get(sellingBarcode) ?? [];
+
+          if (!barcodeMargins.length) {
             continue;
           }
 
-          const category = cleanText(
-            margin.SellingCategory,
-          );
-
-          if (!SELLING_CATEGORIES.includes(category)) {
-            continue;
-          }
-
-          const roundingType = cleanText(
-            margin.RoundingType || DEFAULT_ROUNDING_TYPE,
-          ).toUpperCase();
-
-          const costPrice = Number(
-            barcodeData.CostPrice ?? 0,
-          );
-
-          const marginPercentage = Number(
-            margin.MarginPercentage ?? 0,
-          );
-
-          const additionalAmount = Number(
-            margin.AdditionalAmount ?? 0,
-          );
+          const costPrice = Number(entry.CostPrice ?? 0);
 
           const currentSellingPrice = Number(
-            barcodeData.CurrentSellingPrice ?? 0,
+            entry.CurrentSellingPrice ?? 0,
           );
 
-          const newSellingPrice = calculateSellingPrice(
-            costPrice,
-            marginPercentage,
-            additionalAmount,
-            roundingType,
-          );
+          const rowKey = entry.IsFillet
+            ? `${itemean}::${entry.FullBarcode}::FILLET::${entry.FilletBarcode}`
+            : `${itemean}::${entry.FullBarcode}::FULL`;
 
-          // إنشاء صف واحد للباركود ثم تعبئة عمود كل فئة بسعرها المحسوب.
-          const rowKey = `${itemean}::${barcode}`;
-
-          if (!changedRowsMap.has(rowKey)) {
-            changedRowsMap.set(rowKey, {
+          if (!exportedRowsMap.has(rowKey)) {
+            exportedRowsMap.set(rowKey, {
               Iteamean: itemean,
-              Barcode: barcode,
-              ItemName: barcodeData.ItemName,
+              FullBarcode: entry.FullBarcode,
+              FilletBarcode: entry.FilletBarcode,
+              SellingBarcode: sellingBarcode,
+              IsFillet: entry.IsFillet,
+
+              ItemName: entry.ItemName,
+
               CostPrice: costPrice,
               CurrentSellingPrice: currentSellingPrice,
+
               PricesByCategory: {},
               HasAnyPriceChange: false,
-              Notes: cleanText(barcodeData.Notes),
+
+              Notes: cleanText(entry.Notes),
+              RegisteredAt: entry.RegisteredAt,
+              BatchId: entry.BatchId,
             });
           }
 
-          const outputRow = changedRowsMap.get(rowKey);
+          const outputRow = exportedRowsMap.get(rowKey);
 
-          // الاحتفاظ بالملاحظة حتى لو كان الصف قد أُنشئ من قبل.
-          if (!outputRow.Notes && barcodeData.Notes) {
-            outputRow.Notes = cleanText(barcodeData.Notes);
-          }
+          for (const margin of barcodeMargins) {
+            const category = cleanText(
+              margin.SellingCategory,
+            );
 
-          outputRow.PricesByCategory[category] = newSellingPrice;
+            if (!SELLING_CATEGORIES.includes(category)) {
+              continue;
+            }
 
-          // إدراج الباركود إذا تغيّر سعر فئة واحدة على الأقل.
-          if (
-            Math.abs(
-              newSellingPrice - currentSellingPrice,
-            ) >= 0.001
-          ) {
-            outputRow.HasAnyPriceChange = true;
-            cardHasChanges = true;
+            const roundingType = cleanText(
+              margin.RoundingType || DEFAULT_ROUNDING_TYPE,
+            ).toUpperCase();
+
+            const marginPercentage = Number(
+              margin.MarginPercentage ?? 0,
+            );
+
+            const additionalAmount = Number(
+              margin.AdditionalAmount ?? 0,
+            );
+
+            const newSellingPrice = calculateSellingPrice(
+              costPrice,
+              marginPercentage,
+              additionalAmount,
+              roundingType,
+            );
+
+            outputRow.PricesByCategory[category] =
+              newSellingPrice;
+
+            if (
+              Math.abs(
+                newSellingPrice - currentSellingPrice,
+              ) >= 0.001
+            ) {
+              outputRow.HasAnyPriceChange = true;
+              cardHasChanges = true;
+            }
           }
         }
 
@@ -627,17 +803,58 @@ const fishSellingExportController = {
         }
       }
 
-      // حذف الباركودات التي لم يتغير سعرها في أي فئة.
+      // 4. ترتيب النتائج من أحدث تسجيل تكلفة إلى الأقدم.
       const changedRows = [
-        ...changedRowsMap.values(),
-      ].filter((row) => row.HasAnyPriceChange);
+        ...exportedRowsMap.values(),
+      ]
+        // نُصدر كل باركود له هامش محفوظ حتى لو السعر مطابق.
+        .filter(
+          (row) =>
+            Object.keys(row.PricesByCategory).length > 0,
+        )
+        .sort((a, b) => {
+          const dateA = new Date(a.RegisteredAt).getTime();
+          const dateB = new Date(b.RegisteredAt).getTime();
 
-      // 4. لا توجد أسعار متغيرة.
+          const validDateA = Number.isFinite(dateA) ? dateA : 0;
+          const validDateB = Number.isFinite(dateB) ? dateB : 0;
+
+          if (validDateA !== validDateB) {
+            return validDateB - validDateA;
+          }
+
+          const batchDifference =
+            Number(b.BatchId ?? 0) - Number(a.BatchId ?? 0);
+
+          if (batchDifference !== 0) {
+            return batchDifference;
+          }
+
+          // السمكة الكاملة قبل الجزل المرتبط بها.
+          if (a.FullBarcode !== b.FullBarcode) {
+            return cleanText(a.FullBarcode).localeCompare(
+              cleanText(b.FullBarcode),
+              "en",
+              { numeric: true },
+            );
+          }
+
+          if (a.IsFillet !== b.IsFillet) {
+            return a.IsFillet ? 1 : -1;
+          }
+
+          return cleanText(a.SellingBarcode).localeCompare(
+            cleanText(b.SellingBarcode),
+            "en",
+            { numeric: true },
+          );
+        });
+
       if (!changedRows.length) {
         return res.status(404).json({
           success: false,
           message:
-            "لم يتم العثور على أسعار بيع متغيرة للباركودات المسجلة تكلفتها مباشرة اليوم.",
+            "لم يتم العثور على باركودات لها هوامش ربح محفوظة ضمن دفعات اليوم.",
           reportDate,
           cardCount: cardsMap.size,
           processedCards: [...processedCards],
@@ -645,7 +862,7 @@ const fishSellingExportController = {
         });
       }
 
-      // 5. إنشاء ملف Excel واحد لكل الكارتات.
+      // 5. إنشاء ملف Excel.
       const excelBuffer = await createExcelFile({
         rows: changedRows,
         reportDate,
@@ -655,7 +872,7 @@ const fishSellingExportController = {
       const fileName =
         `Fish_Selling_Prices_${reportDate.replaceAll("/", "-")}.xlsx`;
 
-      // 6. إرسال الملف دون أي تعديل في قاعدة البيانات.
+      // 6. إرسال الملف دون تعديل قاعدة البيانات.
       res.setHeader(
         "Content-Type",
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

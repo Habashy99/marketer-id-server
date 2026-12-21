@@ -66,24 +66,13 @@ const fishCostHistoryController = {
 
       const request = pool.request();
 
-      request.input(
-        "fromDate",
-        sql.Date,
-        fromDate || null,
-      );
-
-      request.input(
-        "toDate",
-        sql.Date,
-        toDate || null,
-      );
-
+      request.input("fromDate", sql.Date, fromDate || null);
+      request.input("toDate", sql.Date, toDate || null);
       request.input(
         "search",
         sql.NVarChar(200),
         search ? `%${search}%` : null,
       );
-
       request.input(
         "fishTypeCode",
         sql.VarChar(50),
@@ -110,7 +99,13 @@ const fishCostHistoryController = {
             bi.NewCostPrice,
             bi.SelectionType,
             bi.Notes,
-            bi.CreatedAt AS ItemCreatedAt
+            bi.CreatedAt AS ItemCreatedAt,
+
+            CASE
+              WHEN ft.Code = 'whole'
+                THEN fillets.FilletBarcodes
+              ELSE NULL
+            END AS FilletBarcodes
 
           FROM dbo.FishCostBatches AS b
 
@@ -123,6 +118,25 @@ const fishCostHistoryController = {
           LEFT JOIN dbo.sys_item AS i
             ON LTRIM(RTRIM(i.itemean)) =
                LTRIM(RTRIM(b.Iteamean))
+
+          OUTER APPLY (
+            SELECT
+              STRING_AGG(
+                CAST(LTRIM(RTRIM(gi.FilletBarcode)) AS NVARCHAR(MAX)),
+                ','
+              ) AS FilletBarcodes
+
+            FROM dbo.FishBarcodeGroups AS g
+
+            INNER JOIN dbo.FishBarcodeGroupItems AS gi
+              ON gi.GroupId = g.Id
+
+            WHERE
+              LTRIM(RTRIM(g.Iteamean)) =
+                LTRIM(RTRIM(b.Iteamean))
+              AND LTRIM(RTRIM(g.FullBarcode)) =
+                LTRIM(RTRIM(bi.Barcode))
+          ) AS fillets
 
           WHERE
             (
@@ -170,7 +184,15 @@ const fishCostHistoryController = {
         ? Number(history[0].TotalCount)
         : 0;
 
-      const cleanHistory = history.map(({ TotalCount, ...row }) => row);
+      const cleanHistory = history.map(({ TotalCount, ...row }) => ({
+        ...row,
+        FilletBarcodes: row.FilletBarcodes
+          ? row.FilletBarcodes
+              .split(",")
+              .map((barcode) => barcode.trim())
+              .filter(Boolean)
+          : [],
+      }));
 
       return res.json({
         success: true,
