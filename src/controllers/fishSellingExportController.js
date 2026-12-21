@@ -51,6 +51,21 @@ const formatNumber = (value, decimals = 2) => {
     : 0;
 };
 
+// مقارنة تسجيلين واختيار الأحدث حسب التاريخ ثم BatchId.
+const isNewerCost = (newCost, existingCost) => {
+  if (!existingCost) return true;
+
+  const newDate = new Date(newCost.CreatedAt).getTime();
+  const existingDate = new Date(existingCost.CreatedAt).getTime();
+
+  if (newDate !== existingDate) {
+    return newDate > existingDate;
+  }
+
+  return Number(newCost.BatchId ?? 0) >=
+    Number(existingCost.BatchId ?? 0);
+};
+
 // حساب سعر البيع حسب الهامش والتكلفة المضافة ونوع التقريب.
 const calculateSellingPrice = (
   cost,
@@ -81,7 +96,7 @@ const calculateSellingPrice = (
   );
 };
 
-// إنشاء ملف Excel واحد لجميع الكارتات.
+// إنشاء ملف Excel: صف واحد لكل باركود، والفئات السبعة أعمدة ثابتة.
 const createExcelFile = async ({
   rows,
   reportDate,
@@ -93,13 +108,16 @@ const createExcelFile = async ({
 
   sheet.name("تغييرات أسعار البيع");
 
-  sheet.range("A1:J1").merged(true);
+  const lastColumn = "M";
+
+  // العنوان الرئيسي.
+  sheet.range(`A1:${lastColumn}1`).merged(true);
 
   sheet.cell("A1").value(
     "تقرير تغييرات أسعار بيع الأسماك",
   );
 
-  sheet.range("A1:J1").style({
+  sheet.range(`A1:${lastColumn}1`).style({
     bold: true,
     fontSize: 17,
     fontFamily: "Arial",
@@ -111,13 +129,14 @@ const createExcelFile = async ({
 
   sheet.row(1).height(35);
 
-  sheet.range("A2:J2").merged(true);
+  // تاريخ التقرير.
+  sheet.range(`A2:${lastColumn}2`).merged(true);
 
   sheet.cell("A2").value(
     `تاريخ التقرير: ${reportDate}`,
   );
 
-  sheet.range("A2:J2").style({
+  sheet.range(`A2:${lastColumn}2`).style({
     bold: true,
     fontSize: 12,
     fontFamily: "Arial",
@@ -129,13 +148,14 @@ const createExcelFile = async ({
 
   sheet.row(2).height(28);
 
-  sheet.range("A3:J3").merged(true);
+  // ملخص التقرير.
+  sheet.range(`A3:${lastColumn}3`).merged(true);
 
   sheet.cell("A3").value(
-    `عدد الكارتات التي تم تسجيل تكلفتها اليوم: ${cardCount}     |     عدد تغييرات الأسعار: ${rows.length}`,
+    `عدد الكارتات التي تم تسجيل تكلفتها اليوم: ${cardCount}     |     عدد الباركودات التي تغيّر سعرها: ${rows.length}`,
   );
 
-  sheet.range("A3:J3").style({
+  sheet.range(`A3:${lastColumn}3`).style({
     bold: true,
     fontSize: 11,
     fontFamily: "Arial",
@@ -147,16 +167,14 @@ const createExcelFile = async ({
 
   sheet.row(3).height(25);
 
+  // عناوين الأعمدة.
   const headers = [
     "كارتة الصنف",
     "باركود الصنف",
     "اسم الصنف",
-    "فئة البيع",
     "التكلفة",
-    "البيع",
-    "هامش الربح %",
-    "التكلفة المضافة",
-    "التقريب",
+    "سعر البيع الحالي",
+    ...SELLING_CATEGORIES,
     "الملاحظات",
   ];
 
@@ -166,9 +184,11 @@ const createExcelFile = async ({
     sheet.cell(headerRow, index + 1).value(header);
   });
 
-  sheet.range(`A${headerRow}:J${headerRow}`).style({
+  const lastRow = headerRow + rows.length;
+
+  sheet.range(`A${headerRow}:${lastColumn}${headerRow}`).style({
     bold: true,
-    fontSize: 11,
+    fontSize: 10,
     fontFamily: "Arial",
     horizontalAlignment: "center",
     verticalAlignment: "center",
@@ -183,34 +203,37 @@ const createExcelFile = async ({
     },
   });
 
-  sheet.row(headerRow).height(32);
+  sheet.row(headerRow).height(34);
 
-  const data = rows.map((row) => [
-    row.Iteamean,
-    row.Barcode,
-    row.ItemName,
-    row.SellingCategory,
-    formatNumber(row.CostPrice, 3),
-    formatNumber(row.NewSellingPrice, 2),
-    formatNumber(row.MarginPercentage, 2),
-    formatNumber(row.AdditionalAmount, 3),
-    row.RoundingType === "NONE"
-      ? "بدون تقريب"
-      : `لأقرب ${row.RoundingType}`,
-    row.Notes || "",
-  ]);
+  // كتابة صف واحد لكل باركود.
+  rows.forEach((row, index) => {
+    const excelRow = headerRow + index + 1;
 
-  if (data.length) {
-    const startRow = headerRow + 1;
-    const endRow = startRow + data.length - 1;
+    const values = [
+      row.Iteamean,
+      row.Barcode,
+      row.ItemName,
+      formatNumber(row.CostPrice, 3),
+      formatNumber(row.CurrentSellingPrice, 2),
 
-    data.forEach((values, index) => {
-      values.forEach((value, columnIndex) => {
-        sheet.cell(startRow + index, columnIndex + 1).value(value);
-      });
+      ...SELLING_CATEGORIES.map((category) =>
+        row.PricesByCategory[category] == null
+          ? ""
+          : formatNumber(row.PricesByCategory[category], 2),
+      ),
+
+      cleanText(row.Notes),
+    ];
+
+    values.forEach((value, columnIndex) => {
+      sheet.cell(excelRow, columnIndex + 1).value(value);
     });
+  });
 
-    sheet.range(`A${startRow}:J${endRow}`).style({
+  if (rows.length) {
+    sheet.range(
+      `A${headerRow + 1}:${lastColumn}${lastRow}`,
+    ).style({
       fontFamily: "Arial",
       fontSize: 10,
       horizontalAlignment: "center",
@@ -223,49 +246,70 @@ const createExcelFile = async ({
       },
     });
 
-    for (let row = startRow; row <= endRow; row += 1) {
+    // تنسيق الصفوف بالتبادل.
+    for (
+      let row = headerRow + 1;
+      row <= lastRow;
+      row += 1
+    ) {
       sheet.row(row).height(25);
 
-      if ((row - startRow) % 2 === 1) {
-        sheet.range(`A${row}:J${row}`).style({
+      if ((row - headerRow) % 2 === 0) {
+        sheet.range(`A${row}:${lastColumn}${row}`).style({
           fill: "F3F6FA",
         });
       }
     }
 
-    sheet.range(`F${startRow}:F${endRow}`).style({
+    // تمييز أعمدة أسعار البيع للفئات السبعة.
+    sheet.range(
+      `F${headerRow + 1}:L${lastRow}`,
+    ).style({
       bold: true,
       fontColor: "008000",
-      horizontalAlignment: "center",
-    });
-
-    sheet.range(`E${startRow}:F${endRow}`).style({
       numberFormat: "#,##0.00",
     });
 
-    sheet.range(`G${startRow}:H${endRow}`).style({
+    // تنسيق التكلفة وسعر البيع الحالي.
+    sheet.range(
+      `D${headerRow + 1}:E${lastRow}`,
+    ).style({
       numberFormat: "#,##0.00",
+    });
+
+    // تنسيق عمود الملاحظات.
+    sheet.range(
+      `M${headerRow + 1}:M${lastRow}`,
+    ).style({
+      horizontalAlignment: "right",
+      verticalAlignment: "center",
+      wrapText: true,
     });
   }
 
+  // عرض الأعمدة.
   const columnWidths = {
     A: 16,
     B: 22,
     C: 30,
-    D: 20,
-    E: 15,
-    F: 15,
-    G: 16,
-    H: 18,
-    I: 16,
-    J: 35,
+    D: 14,
+    E: 17,
+    F: 17,
+    G: 17,
+    H: 17,
+    I: 19,
+    J: 17,
+    K: 17,
+    L: 15,
+    M: 35,
   };
 
   Object.entries(columnWidths).forEach(([column, width]) => {
     sheet.column(column).width(width);
   });
 
-  sheet.freezePanes(5, 1);
+  // تثبيت بيانات الصنف أثناء التمرير.
+  sheet.freezePanes(5, 3);
 
   return workbook.outputAsync();
 };
@@ -313,7 +357,7 @@ const fishSellingExportController = {
             tb.CreatedAt,
             LTRIM(RTRIM(bi.Barcode)) AS Barcode,
             bi.NewCostPrice,
-            bi.Notes
+            ISNULL(bi.Notes, '') AS Notes
 
           FROM TodayBatches AS tb
 
@@ -348,7 +392,9 @@ const fishSellingExportController = {
       for (const row of batchRows) {
         const itemean = cleanText(row.Iteamean);
         const barcode = cleanText(row.Barcode);
-        const fishTypeCode = cleanText(row.FishTypeCode).toLowerCase();
+        const fishTypeCode = cleanText(
+          row.FishTypeCode,
+        ).toLowerCase();
 
         if (!itemean || !barcode || !fishTypeCode) {
           continue;
@@ -370,25 +416,21 @@ const fishSellingExportController = {
         const typeCosts = card.CostsByType.get(fishTypeCode);
         const existingCost = typeCosts.get(barcode);
 
-        const currentDate = new Date(row.CreatedAt).getTime();
+        const newCost = {
+          CostPrice: Number(row.NewCostPrice ?? 0),
+          Notes: cleanText(row.Notes),
+          CreatedAt: row.CreatedAt,
+          BatchId: Number(row.BatchId),
+          FishTypeCode: fishTypeCode,
+        };
 
-        const existingDate = existingCost
-          ? new Date(existingCost.CreatedAt).getTime()
-          : 0;
-
-        if (!existingCost || currentDate >= existingDate) {
-          typeCosts.set(barcode, {
-            CostPrice: Number(row.NewCostPrice ?? 0),
-            Notes: cleanText(row.Notes),
-            CreatedAt: row.CreatedAt,
-            BatchId: Number(row.BatchId),
-            FishTypeCode: fishTypeCode,
-          });
+        if (isNewerCost(newCost, existingCost)) {
+          typeCosts.set(barcode, newCost);
         }
       }
 
-      // 3. معالجة كل كارتة.
-      const changedRows = [];
+      // 3. معالجة كل كارتة وتجميع أسعار الفئات في صف واحد لكل باركود.
+      const changedRowsMap = new Map();
       const processedCards = new Set();
 
       for (const [itemean, card] of cardsMap.entries()) {
@@ -399,13 +441,7 @@ const fishSellingExportController = {
           for (const [barcode, cost] of costMap.entries()) {
             const existing = directCosts.get(barcode);
 
-            const currentDate = new Date(cost.CreatedAt).getTime();
-
-            const existingDate = existing
-              ? new Date(existing.CreatedAt).getTime()
-              : 0;
-
-            if (!existing || currentDate >= existingDate) {
+            if (isNewerCost(cost, existing)) {
               directCosts.set(barcode, cost);
             }
           }
@@ -452,12 +488,9 @@ const fishSellingExportController = {
             ORDER BY LTRIM(RTRIM(iu.barcode)) ASC;
           `);
 
-        const allBarcodes = barcodeResult.recordset ?? [];
-
-        // الاحتفاظ بالباركودات المسجلة مباشرة فقط.
         const barcodeMap = new Map();
 
-        for (const row of allBarcodes) {
+        for (const row of barcodeResult.recordset ?? []) {
           const barcode = cleanText(row.Barcode);
           const directCost = directCosts.get(barcode);
 
@@ -473,7 +506,7 @@ const fishSellingExportController = {
               row.CurrentSellingPrice ?? 0,
             ),
             CostPrice: Number(directCost.CostPrice ?? 0),
-            Notes: directCost.Notes,
+            Notes: cleanText(directCost.Notes),
           });
         }
 
@@ -481,14 +514,14 @@ const fishSellingExportController = {
           continue;
         }
 
-        // 3.2 جلب هوامش الربح للباركودات المسجلة مباشرة فقط.
+        // 3.2 جلب هوامش الفئات السبعة للباركودات المسجلة مباشرة.
         const marginsResult = await pool
           .request()
           .input("itemean", sql.VarChar(13), itemean)
           .query(`
             SELECT
               LTRIM(RTRIM(m.Barcode)) AS Barcode,
-              m.SellingCategory,
+              LTRIM(RTRIM(m.SellingCategory)) AS SellingCategory,
               m.MarginPercentage,
               m.AdditionalAmount,
               ISNULL(m.RoundingType, '5') AS RoundingType
@@ -508,19 +541,19 @@ const fishSellingExportController = {
           continue;
         }
 
-        // 4. حساب الأسعار للباركودات المسجلة مباشرة فقط.
         let cardHasChanges = false;
 
         for (const margin of margins) {
           const barcode = cleanText(margin.Barcode);
-
           const barcodeData = barcodeMap.get(barcode);
 
           if (!barcodeData) {
             continue;
           }
 
-          const category = cleanText(margin.SellingCategory);
+          const category = cleanText(
+            margin.SellingCategory,
+          );
 
           if (!SELLING_CATEGORIES.includes(category)) {
             continue;
@@ -530,13 +563,18 @@ const fishSellingExportController = {
             margin.RoundingType || DEFAULT_ROUNDING_TYPE,
           ).toUpperCase();
 
-          const costPrice = Number(barcodeData.CostPrice ?? 0);
+          const costPrice = Number(
+            barcodeData.CostPrice ?? 0,
+          );
+
           const marginPercentage = Number(
             margin.MarginPercentage ?? 0,
           );
+
           const additionalAmount = Number(
             margin.AdditionalAmount ?? 0,
           );
+
           const currentSellingPrice = Number(
             barcodeData.CurrentSellingPrice ?? 0,
           );
@@ -548,28 +586,40 @@ const fishSellingExportController = {
             roundingType,
           );
 
-          // تجاهل الأسعار التي لم تتغير.
-          if (
-            Math.abs(newSellingPrice - currentSellingPrice) < 0.001
-          ) {
-            continue;
+          // إنشاء صف واحد للباركود ثم تعبئة عمود كل فئة بسعرها المحسوب.
+          const rowKey = `${itemean}::${barcode}`;
+
+          if (!changedRowsMap.has(rowKey)) {
+            changedRowsMap.set(rowKey, {
+              Iteamean: itemean,
+              Barcode: barcode,
+              ItemName: barcodeData.ItemName,
+              CostPrice: costPrice,
+              CurrentSellingPrice: currentSellingPrice,
+              PricesByCategory: {},
+              HasAnyPriceChange: false,
+              Notes: cleanText(barcodeData.Notes),
+            });
           }
 
-          changedRows.push({
-            Iteamean: itemean,
-            Barcode: barcode,
-            ItemName: barcodeData.ItemName,
-            SellingCategory: category,
-            CostPrice: costPrice,
-            CurrentSellingPrice: currentSellingPrice,
-            NewSellingPrice: newSellingPrice,
-            MarginPercentage: marginPercentage,
-            AdditionalAmount: additionalAmount,
-            RoundingType: roundingType,
-            Notes: barcodeData.Notes,
-          });
+          const outputRow = changedRowsMap.get(rowKey);
 
-          cardHasChanges = true;
+          // الاحتفاظ بالملاحظة حتى لو كان الصف قد أُنشئ من قبل.
+          if (!outputRow.Notes && barcodeData.Notes) {
+            outputRow.Notes = cleanText(barcodeData.Notes);
+          }
+
+          outputRow.PricesByCategory[category] = newSellingPrice;
+
+          // إدراج الباركود إذا تغيّر سعر فئة واحدة على الأقل.
+          if (
+            Math.abs(
+              newSellingPrice - currentSellingPrice,
+            ) >= 0.001
+          ) {
+            outputRow.HasAnyPriceChange = true;
+            cardHasChanges = true;
+          }
         }
 
         if (cardHasChanges) {
@@ -577,7 +627,12 @@ const fishSellingExportController = {
         }
       }
 
-      // 5. لا توجد أسعار متغيرة.
+      // حذف الباركودات التي لم يتغير سعرها في أي فئة.
+      const changedRows = [
+        ...changedRowsMap.values(),
+      ].filter((row) => row.HasAnyPriceChange);
+
+      // 4. لا توجد أسعار متغيرة.
       if (!changedRows.length) {
         return res.status(404).json({
           success: false,
@@ -590,7 +645,7 @@ const fishSellingExportController = {
         });
       }
 
-      // 6. إنشاء ملف Excel واحد لكل الكارتات.
+      // 5. إنشاء ملف Excel واحد لكل الكارتات.
       const excelBuffer = await createExcelFile({
         rows: changedRows,
         reportDate,
@@ -600,7 +655,7 @@ const fishSellingExportController = {
       const fileName =
         `Fish_Selling_Prices_${reportDate.replaceAll("/", "-")}.xlsx`;
 
-      // 7. إرسال الملف دون أي تعديل في قاعدة البيانات.
+      // 6. إرسال الملف دون أي تعديل في قاعدة البيانات.
       res.setHeader(
         "Content-Type",
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

@@ -1,8 +1,4 @@
-
-import {
-  retailPoolPromise,
-  sql,
-} from "../config/db.js";
+import { retailPoolPromise, sql } from "../config/db.js";
 
 const SELLING_CATEGORIES = [
   "الإسكندرية",
@@ -15,7 +11,6 @@ const SELLING_CATEGORIES = [
 ];
 
 const ROUNDING_TYPES = ["5", "10", "NONE"];
-
 const DEFAULT_ROUNDING_TYPE = "5";
 
 const cleanText = (value) => String(value ?? "").trim();
@@ -33,12 +28,27 @@ const getEnteredByCode = (req) => {
   );
 };
 
-// شروط الباركود المفتوح للبيع في Retail
 const OPEN_FOR_SALE_FILTER = `
   NULLIF(LTRIM(RTRIM(iu.barcode)), '') IS NOT NULL
   AND (iu.transid IS NULL OR iu.transid <> 9)
   AND f.f27 = 0
 `;
+
+const isValidNumber = (value) =>
+  value !== null &&
+  value !== undefined &&
+  value !== "" &&
+  Number.isFinite(Number(value));
+
+const getBulkSummary = (recordset = []) => {
+  const summary = recordset[0] ?? {};
+
+  return {
+    updatedRowsCount: Number(summary.UpdatedRowsCount ?? 0),
+    updatedCardsCount: Number(summary.UpdatedCardsCount ?? 0),
+    updatedBarcodesCount: Number(summary.UpdatedBarcodesCount ?? 0),
+  };
+};
 
 const fishProfitMarginsController = {
   // ------------------------------------------------------------
@@ -58,30 +68,20 @@ const fishProfitMarginsController = {
 
       const retailPool = await retailPoolPromise;
 
-      // 1. جلب اسم الصنف من جدول الأصناف.
-
       const itemResult = await retailPool
         .request()
-        .input("itemean", sql.VarChar(13), itemean)
-        .query(`
+        .input("itemean", sql.VarChar(13), itemean).query(`
           SELECT TOP (1)
             LTRIM(RTRIM(a_name)) AS ItemName
-
           FROM dbo.sys_item
-
           WHERE LTRIM(RTRIM(itemean)) = @itemean;
         `);
 
-      const itemName = cleanText(
-        itemResult.recordset?.[0]?.ItemName,
-      );
-
-      // 2. جلب الباركودات المفتوحة للبيع وأسعارها من Retail.
+      const itemName = cleanText(itemResult.recordset?.[0]?.ItemName);
 
       const barcodeResult = await retailPool
         .request()
-        .input("itemean", sql.VarChar(13), itemean)
-        .query(`
+        .input("itemean", sql.VarChar(13), itemean).query(`
           SELECT DISTINCT
             LTRIM(RTRIM(iu.itemean)) AS Iteamean,
             LTRIM(RTRIM(iu.barcode)) AS Barcode,
@@ -126,12 +126,9 @@ const fishProfitMarginsController = {
         });
       }
 
-      // 3. تحميل ربط الجزل بالسمكة الكاملة من Retail DB.
-
       const mappingResult = await retailPool
         .request()
-        .input("itemean", sql.VarChar(13), itemean)
-        .query(`
+        .input("itemean", sql.VarChar(13), itemean).query(`
           SELECT
             LTRIM(RTRIM(g.FullBarcode)) AS FullBarcode,
             LTRIM(RTRIM(i.FilletBarcode)) AS FilletBarcode
@@ -151,51 +148,57 @@ const fishProfitMarginsController = {
         const fullBarcode = cleanText(row.FullBarcode);
 
         if (filletBarcode && fullBarcode) {
-          fullBarcodeByFillet.set(
-            filletBarcode,
-            fullBarcode,
-          );
+          fullBarcodeByFillet.set(filletBarcode, fullBarcode);
         }
       }
 
-      // 4. تحميل أحدث دفعة تكاليف للسمك الكامل.
-      // تشمل الملاحظات الخاصة بكل باركود.
-
       const batchResult = await retailPool
         .request()
-        .input("itemean", sql.VarChar(13), itemean)
-        .query(`
-          SELECT
-            b.Id AS BatchId,
-            bi.Barcode,
-            bi.CostNumber,
-            bi.OldCostPrice,
-            bi.NewCostPrice,
-            bi.SelectionType,
-            bi.Notes
+        .input("itemean", sql.VarChar(13), itemean).query(`
+    ;WITH LatestCosts AS (
+      SELECT
+        b.Id AS BatchId,
+        LTRIM(RTRIM(b.Iteamean)) AS Iteamean,
+        ft.Code AS FishTypeCode,
+        LTRIM(RTRIM(bi.Barcode)) AS Barcode,
+        bi.CostNumber,
+        bi.OldCostPrice,
+        bi.NewCostPrice,
+        bi.SelectionType,
+        bi.Notes,
 
-          FROM dbo.FishCostBatches AS b
+        ROW_NUMBER() OVER (
+          PARTITION BY LTRIM(RTRIM(bi.Barcode))
+          ORDER BY
+            b.Id DESC,
+            bi.Id DESC
+        ) AS RowNumber
 
-          INNER JOIN dbo.FishTypes AS ft
-            ON ft.Id = b.FishTypeId
+      FROM dbo.FishCostBatches AS b
 
-          INNER JOIN dbo.FishCostBatchItems AS bi
-            ON bi.BatchId = b.Id
+      INNER JOIN dbo.FishTypes AS ft
+        ON ft.Id = b.FishTypeId
 
-          WHERE b.Iteamean = @itemean
-            AND ft.Code = 'whole'
-            AND b.Id = (
-              SELECT MAX(b2.Id)
+      INNER JOIN dbo.FishCostBatchItems AS bi
+        ON bi.BatchId = b.Id
 
-              FROM dbo.FishCostBatches AS b2
+      WHERE LTRIM(RTRIM(b.Iteamean)) = @itemean
+    )
 
-              INNER JOIN dbo.FishTypes AS ft2
-                ON ft2.Id = b2.FishTypeId
+    SELECT
+      BatchId,
+      Iteamean,
+      FishTypeCode,
+      Barcode,
+      CostNumber,
+      OldCostPrice,
+      NewCostPrice,
+      SelectionType,
+      Notes
 
-              WHERE b2.Iteamean = @itemean
-                AND ft2.Code = 'whole'
-            );
-        `);
+    FROM LatestCosts
+    WHERE RowNumber = 1;
+  `);
 
       const latestBatchCosts = new Map();
 
@@ -203,13 +206,9 @@ const fishProfitMarginsController = {
         latestBatchCosts.set(cleanText(row.Barcode), row);
       }
 
-      // 5. تحميل أسعار تكلفة Retail للسمك الكامل.
-      // تستخدم فقط كقيمة احتياطية للتكلفة.
-
       const retailCostResult = await retailPool
         .request()
-        .input("itemean", sql.VarChar(13), itemean)
-        .query(`
+        .input("itemean", sql.VarChar(13), itemean).query(`
           SELECT
             LTRIM(RTRIM(iu.barcode)) AS Barcode,
             iu.costprice AS CostPrice,
@@ -229,25 +228,18 @@ const fishProfitMarginsController = {
         const barcode = cleanText(row.Barcode);
 
         if (!retailCosts.has(barcode)) {
-          retailCosts.set(
-            barcode,
-            Number(row.CostPrice ?? 0),
-          );
+          retailCosts.set(barcode, Number(row.CostPrice ?? 0));
         }
       }
-
-      // 6. ربط كل باركود بالسمكة الكاملة وإرجاع الأسعار.
 
       const enrichedBarcodes = barcodes.map((row) => {
         const barcode = cleanText(row.Barcode);
 
-        const costBarcode =
-          fullBarcodeByFillet.get(barcode) || barcode;
+        const costBarcode = fullBarcodeByFillet.get(barcode) || barcode;
 
         const savedCost = latestBatchCosts.get(costBarcode);
 
-        const retailCost =
-          retailCosts.get(costBarcode) ?? 0;
+        const retailCost = retailCosts.get(costBarcode) ?? 0;
 
         const oldRetailPrice = Number(row.RetailPrice ?? 0);
 
@@ -261,23 +253,14 @@ const fishProfitMarginsController = {
 
         return {
           ...row,
-
           Barcode: barcode,
-
           CostBarcode: costBarcode,
-
           RetailPrice: oldRetailPrice,
-
           OldCostPrice: oldCostPrice,
-
           ApprovedCostPrice: approvedCostPrice,
-
           CostNumber: savedCost?.CostNumber ?? null,
-
           CostBatchId: savedCost?.BatchId ?? null,
-
           SelectionType: savedCost?.SelectionType ?? null,
-
           Notes: savedCost?.Notes ?? null,
         };
       });
@@ -311,9 +294,7 @@ const fishProfitMarginsController = {
     try {
       const itemean = cleanText(req.params.itemean);
 
-      const fishTypeCode = cleanText(
-        req.query.fishTypeCode || "normal",
-      );
+      const fishTypeCode = cleanText(req.query.fishTypeCode || "normal");
 
       if (!/^\d{1,13}$/.test(itemean)) {
         return res.status(400).json({
@@ -327,8 +308,7 @@ const fishProfitMarginsController = {
       const result = await pool
         .request()
         .input("itemean", sql.VarChar(13), itemean)
-        .input("fishTypeCode", sql.VarChar(50), fishTypeCode)
-        .query(`
+        .input("fishTypeCode", sql.VarChar(50), fishTypeCode).query(`
           SELECT
             m.Id,
             m.Iteamean,
@@ -373,19 +353,361 @@ const fishProfitMarginsController = {
   },
 
   // ------------------------------------------------------------
+  // معاينة التعديلات الجماعية
+  //
+  // operation=margin
+  // fromMargin=30
+  // toMargin=35
+  //
+  // operation=additional
+  // category=القاهرة
+  // newAmount=15
+  // ------------------------------------------------------------
+
+  getBulkMarginsPreview: async (req, res) => {
+    try {
+      const operation = cleanText(req.query.operation);
+      const fishTypeCode = cleanText(req.query.fishTypeCode || "normal");
+
+      if (!["margin", "additional"].includes(operation)) {
+        return res.status(400).json({
+          success: false,
+          message: "نوع التعديل غير صحيح.",
+        });
+      }
+
+      const pool = await retailPoolPromise;
+      const request = pool
+        .request()
+        .input("fishTypeCode", sql.VarChar(50), fishTypeCode);
+
+      let whereCondition = "";
+
+      if (operation === "margin") {
+        const fromMargin = req.query.fromMargin;
+
+        if (!isValidNumber(fromMargin) || Number(fromMargin) < 0) {
+          return res.status(400).json({
+            success: false,
+            message: "أدخل هامش الربح القديم بشكل صحيح.",
+          });
+        }
+
+        request.input("fromMargin", sql.Decimal(9, 4), Number(fromMargin));
+
+        whereCondition = "AND m.MarginPercentage = @fromMargin";
+      }
+
+      if (operation === "additional") {
+        const category = cleanText(req.query.category);
+
+        if (!SELLING_CATEGORIES.includes(category)) {
+          return res.status(400).json({
+            success: false,
+            message: "فئة البيع غير صحيحة.",
+          });
+        }
+
+        request.input("category", sql.NVarChar(100), category);
+
+        whereCondition = "AND m.SellingCategory = @category";
+      }
+
+      const result = await request.query(`
+        SELECT
+          m.Id,
+          LTRIM(RTRIM(m.Iteamean)) AS Iteamean,
+          ISNULL(item.ItemName, N'بدون اسم') AS ItemName,
+          LTRIM(RTRIM(m.Barcode)) AS Barcode,
+          m.SellingCategory,
+          m.MarginPercentage,
+          m.AdditionalAmount,
+          ISNULL(m.RoundingType, '5') AS RoundingType
+
+        FROM dbo.FishProfitMargins AS m
+
+        INNER JOIN dbo.FishTypes AS ft
+          ON ft.Id = m.FishTypeId
+
+        OUTER APPLY (
+          SELECT TOP (1)
+            LTRIM(RTRIM(si.a_name)) AS ItemName
+          FROM dbo.sys_item AS si
+          WHERE LTRIM(RTRIM(si.itemean)) =
+                LTRIM(RTRIM(m.Iteamean))
+        ) AS item
+
+        WHERE ft.Code = @fishTypeCode
+          ${whereCondition}
+
+        ORDER BY
+          m.Iteamean,
+          m.Barcode,
+          m.SellingCategory;
+      `);
+
+      const rows = result.recordset ?? [];
+      const cardsMap = new Map();
+
+      for (const row of rows) {
+        const itemean = cleanText(row.Iteamean);
+
+        if (!cardsMap.has(itemean)) {
+          cardsMap.set(itemean, {
+            itemean,
+            itemName: cleanText(row.ItemName),
+            margins: [],
+          });
+        }
+
+        cardsMap.get(itemean).margins.push({
+          id: row.Id,
+          barcode: cleanText(row.Barcode),
+          sellingCategory: cleanText(row.SellingCategory),
+          marginPercentage: Number(row.MarginPercentage),
+          additionalAmount: Number(row.AdditionalAmount ?? 0),
+          roundingType: cleanText(row.RoundingType || "5"),
+        });
+      }
+
+      const cards = Array.from(cardsMap.values());
+
+      return res.json({
+        success: true,
+        operation,
+        fishTypeCode,
+        fromMargin:
+          operation === "margin" ? Number(req.query.fromMargin) : null,
+        cardsCount: cards.length,
+        rowsCount: rows.length,
+        cards,
+      });
+    } catch (error) {
+      console.error("get bulk fish margins preview error:", error);
+
+      return res.status(500).json({
+        success: false,
+        message: "حدث خطأ أثناء تحميل معاينة التعديلات.",
+        error: error.message,
+      });
+    }
+  },
+
+  // ------------------------------------------------------------
+  // تنفيذ التعديلات الجماعية
+  //
+  // تعديل الهامش:
+  // {
+  //   operation: "margin",
+  //   fromMargin: 30,
+  //   toMargin: 35
+  // }
+  //
+  // تعديل مبلغ الفئة:
+  // {
+  //   operation: "additional",
+  //   category: "القاهرة",
+  //   newAmount: 15
+  // }
+  // ------------------------------------------------------------
+
+  updateBulkMargins: async (req, res) => {
+    let transaction;
+
+    try {
+      const operation = cleanText(req.body?.operation);
+      const fishTypeCode = cleanText(req.body?.fishTypeCode || "normal");
+
+      if (!["margin", "additional"].includes(operation)) {
+        return res.status(400).json({
+          success: false,
+          message: "نوع التعديل غير صحيح.",
+        });
+      }
+
+      if (operation === "margin") {
+        const fromMargin = req.body?.fromMargin;
+        const toMargin = req.body?.toMargin;
+
+        if (
+          !isValidNumber(fromMargin) ||
+          !isValidNumber(toMargin) ||
+          Number(fromMargin) < 0 ||
+          Number(toMargin) < 0
+        ) {
+          return res.status(400).json({
+            success: false,
+            message: "أدخل الهامش القديم والجديد بشكل صحيح.",
+          });
+        }
+
+        if (Number(fromMargin) === Number(toMargin)) {
+          return res.status(400).json({
+            success: false,
+            message: "الهامش القديم والجديد متساويان.",
+          });
+        }
+      }
+
+      if (operation === "additional") {
+        const category = cleanText(req.body?.category);
+        const newAmount = req.body?.newAmount;
+
+        if (!SELLING_CATEGORIES.includes(category)) {
+          return res.status(400).json({
+            success: false,
+            message: "فئة البيع غير صحيحة.",
+          });
+        }
+
+        if (!isValidNumber(newAmount) || Number(newAmount) < 0) {
+          return res.status(400).json({
+            success: false,
+            message: "أدخل المبلغ الجديد بشكل صحيح.",
+          });
+        }
+      }
+
+      const pool = await retailPoolPromise;
+      transaction = new sql.Transaction(pool);
+
+      await transaction.begin();
+
+      const request = new sql.Request(transaction).input(
+        "fishTypeCode",
+        sql.VarChar(50),
+        fishTypeCode,
+      );
+
+      let updateQuery = "";
+
+      if (operation === "margin") {
+        request
+          .input("fromMargin", sql.Decimal(9, 4), Number(req.body.fromMargin))
+          .input("toMargin", sql.Decimal(9, 4), Number(req.body.toMargin));
+
+        updateQuery = `
+          UPDATE m
+          SET
+            m.MarginPercentage = @toMargin
+
+          OUTPUT
+            inserted.Iteamean,
+            inserted.Barcode
+          INTO @UpdatedRows (
+            Iteamean,
+            Barcode
+          )
+
+          FROM dbo.FishProfitMargins AS m
+
+          INNER JOIN dbo.FishTypes AS ft
+            ON ft.Id = m.FishTypeId
+
+          WHERE ft.Code = @fishTypeCode
+            AND m.MarginPercentage = @fromMargin;
+        `;
+      }
+
+      if (operation === "additional") {
+        request
+          .input("category", sql.NVarChar(100), cleanText(req.body.category))
+          .input("newAmount", sql.Decimal(18, 3), Number(req.body.newAmount));
+
+        updateQuery = `
+          UPDATE m
+          SET
+            m.AdditionalAmount = @newAmount
+
+          OUTPUT
+            inserted.Iteamean,
+            inserted.Barcode
+          INTO @UpdatedRows (
+            Iteamean,
+            Barcode
+          )
+
+          FROM dbo.FishProfitMargins AS m
+
+          INNER JOIN dbo.FishTypes AS ft
+            ON ft.Id = m.FishTypeId
+
+          WHERE ft.Code = @fishTypeCode
+            AND m.SellingCategory = @category;
+        `;
+      }
+
+      const result = await request.query(`
+        DECLARE @UpdatedRows TABLE (
+          Iteamean VARCHAR(13),
+          Barcode VARCHAR(50)
+        );
+
+        ${updateQuery}
+
+        SELECT
+          COUNT(*) AS UpdatedRowsCount,
+          COUNT(DISTINCT Iteamean) AS UpdatedCardsCount,
+          COUNT(DISTINCT CONCAT(Iteamean, '|', Barcode))
+            AS UpdatedBarcodesCount
+
+        FROM @UpdatedRows;
+      `);
+
+      await transaction.commit();
+
+      const summary = getBulkSummary(result.recordset);
+
+      const message =
+        operation === "margin"
+          ? `تم تعديل هامش الربح من ${Number(req.body.fromMargin)}% إلى ${Number(req.body.toMargin)}% بنجاح.`
+          : `تم تعديل المبلغ الإضافي لفئة ${cleanText(req.body.category)} إلى ${Number(req.body.newAmount)} بنجاح.`;
+
+      return res.json({
+        success: true,
+        message,
+        operation,
+        fishTypeCode,
+        ...summary,
+        ...(operation === "margin"
+          ? {
+              fromMargin: Number(req.body.fromMargin),
+              toMargin: Number(req.body.toMargin),
+            }
+          : {
+              category: cleanText(req.body.category),
+              newAmount: Number(req.body.newAmount),
+            }),
+      });
+    } catch (error) {
+      if (transaction) {
+        try {
+          await transaction.rollback();
+        } catch (rollbackError) {
+          console.error("Bulk fish margins rollback error:", rollbackError);
+        }
+      }
+
+      console.error("update bulk fish margins error:", error);
+
+      return res.status(500).json({
+        success: false,
+        message: "حدث خطأ أثناء تنفيذ التعديل الجماعي.",
+        error: error.message,
+      });
+    }
+  },
+
+  // ------------------------------------------------------------
   // حفظ هوامش الربح لكل باركود مفتوح للبيع ولكل فئة
   // ------------------------------------------------------------
 
   saveMargins: async (req, res) => {
     const itemean = cleanText(req.params.itemean);
 
-    const fishTypeCode = cleanText(
-      req.body?.fishTypeCode || "normal",
-    );
+    const fishTypeCode = cleanText(req.body?.fishTypeCode || "normal");
 
-    const margins = Array.isArray(req.body?.margins)
-      ? req.body.margins
-      : [];
+    const margins = Array.isArray(req.body?.margins) ? req.body.margins : [];
 
     const enteredByCode = getEnteredByCode(req);
 
@@ -419,7 +741,6 @@ const fishProfitMarginsController = {
       const margin = Number(row?.marginPercentage);
       const additional = Number(row?.additionalAmount ?? 0);
 
-      // القيمة الافتراضية لأقرب 5.
       const roundingType = cleanText(
         row?.roundingType ?? DEFAULT_ROUNDING_TYPE,
       );
@@ -469,15 +790,19 @@ const fishProfitMarginsController = {
       seen.add(key);
     }
 
-    const pool = await retailPoolPromise;
-    const transaction = new sql.Transaction(pool);
+    let transaction;
 
     try {
+      const pool = await retailPoolPromise;
+      transaction = new sql.Transaction(pool);
+
       await transaction.begin();
 
-      const typeResult = await new sql.Request(transaction)
-        .input("code", sql.VarChar(50), fishTypeCode)
-        .query(`
+      const typeResult = await new sql.Request(transaction).input(
+        "code",
+        sql.VarChar(50),
+        fishTypeCode,
+      ).query(`
           SELECT TOP (1) Id
           FROM dbo.FishTypes
           WHERE Code = @code;
@@ -486,16 +811,14 @@ const fishProfitMarginsController = {
       const fishTypeId = typeResult.recordset?.[0]?.Id;
 
       if (!fishTypeId) {
-        throw new Error(
-          `نوع السمك ${fishTypeCode} غير موجود.`,
-        );
+        throw new Error(`نوع السمك ${fishTypeCode} غير موجود.`);
       }
 
-      // التحقق من أن كل الباركودات مفتوحة للبيع في Retail.
-
-      const barcodeResult = await new sql.Request(transaction)
-        .input("itemean", sql.VarChar(13), itemean)
-        .query(`
+      const barcodeResult = await new sql.Request(transaction).input(
+        "itemean",
+        sql.VarChar(13),
+        itemean,
+      ).query(`
           SELECT DISTINCT
             LTRIM(RTRIM(iu.barcode)) AS Barcode
 
@@ -511,9 +834,7 @@ const fishProfitMarginsController = {
         `);
 
       const allowedBarcodes = new Set(
-        (barcodeResult.recordset ?? []).map((row) =>
-          cleanText(row.Barcode),
-        ),
+        (barcodeResult.recordset ?? []).map((row) => cleanText(row.Barcode)),
       );
 
       for (const row of margins) {
@@ -526,8 +847,6 @@ const fishProfitMarginsController = {
         }
       }
 
-      // حفظ أو تحديث الهامش ونوع التقريب لكل باركود وفئة بيع.
-
       for (const row of margins) {
         const roundingType = cleanText(
           row.roundingType ?? DEFAULT_ROUNDING_TYPE,
@@ -537,32 +856,15 @@ const fishProfitMarginsController = {
           .input("itemean", sql.VarChar(13), itemean)
           .input("barcode", sql.VarChar(50), cleanText(row.barcode))
           .input("fishTypeId", sql.Int, fishTypeId)
-          .input(
-            "category",
-            sql.NVarChar(100),
-            cleanText(row.sellingCategory),
-          )
-          .input(
-            "margin",
-            sql.Decimal(9, 4),
-            Number(row.marginPercentage),
-          )
+          .input("category", sql.NVarChar(100), cleanText(row.sellingCategory))
+          .input("margin", sql.Decimal(9, 4), Number(row.marginPercentage))
           .input(
             "additional",
             sql.Decimal(18, 3),
             Number(row.additionalAmount ?? 0),
           )
-          .input(
-            "roundingType",
-            sql.VarChar(10),
-            roundingType,
-          )
-          .input(
-            "enteredByCode",
-            sql.NVarChar(50),
-            enteredByCode,
-          )
-          .query(`
+          .input("roundingType", sql.VarChar(10), roundingType)
+          .input("enteredByCode", sql.NVarChar(50), enteredByCode).query(`
             UPDATE dbo.FishProfitMargins
             SET
               FishTypeId = @fishTypeId,
@@ -610,13 +912,12 @@ const fishProfitMarginsController = {
         savedCount: margins.length,
       });
     } catch (error) {
-      try {
-        await transaction.rollback();
-      } catch (rollbackError) {
-        console.error(
-          "Fish margins rollback error:",
-          rollbackError,
-        );
+      if (transaction) {
+        try {
+          await transaction.rollback();
+        } catch (rollbackError) {
+          console.error("Fish margins rollback error:", rollbackError);
+        }
       }
 
       console.error("save fish profit margins error:", error);

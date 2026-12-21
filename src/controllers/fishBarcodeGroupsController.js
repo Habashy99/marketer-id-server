@@ -42,24 +42,38 @@ const getOpenBarcodes = async (itemean) => {
             SELECT
                 LTRIM(RTRIM(iu.itemean)) AS Iteamean,
                 LTRIM(RTRIM(iu.barcode)) AS Barcode,
+
+                i.a_name AS ItemName,
+
                 iu.unit AS Unit,
                 iu.flavour AS Flavour,
+
                 iu.entry_date AS BarcodeEntryDate,
                 iu.transdate AS LastTransactionDate,
+
                 iu.costprice AS CostPrice,
                 iu.retailprice AS RetailPrice,
+
                 iu.transid AS TransId
+
             FROM dbo.sys_item_units AS iu
+
+            LEFT JOIN dbo.sys_item AS i
+                ON LTRIM(RTRIM(i.itemean)) =
+                   LTRIM(RTRIM(iu.itemean))
+
             INNER JOIN dbo.sys_item_flags AS f
                 ON LTRIM(RTRIM(f.itemean)) =
                    LTRIM(RTRIM(iu.itemean))
                 AND f.unit = iu.unit
                 AND LTRIM(RTRIM(f.barcode)) =
                     LTRIM(RTRIM(iu.barcode))
+
             WHERE LTRIM(RTRIM(iu.itemean)) = @itemean
                 AND NULLIF(LTRIM(RTRIM(iu.barcode)), '') IS NOT NULL
                 AND (iu.transid IS NULL OR iu.transid <> 9)
                 AND f.f27 = 0
+
             ORDER BY
                 CASE
                     WHEN iu.transdate IS NULL THEN 0
@@ -90,6 +104,190 @@ const getProduct = async (itemean) => {
         `);
 
     return result.recordset?.[0] ?? null;
+};
+
+/* -------------------------------------------------------------------------- */
+/* GET /                                                                      */
+/* Get ALL saved full / fillet mappings with Retail product details           */
+/* -------------------------------------------------------------------------- */
+
+const getAllGroups = async (req, res) => {
+    try {
+        const pool = await retailPoolPromise;
+
+        const result = await pool.request().query(`
+            SELECT
+                g.Id AS GroupId,
+                g.Iteamean,
+                g.FullBarcode,
+                g.EnteredByCode,
+                g.CreatedAt,
+
+                fullItem.Barcode AS FullItemBarcode,
+                fullItem.ItemName AS FullItemName,
+                fullItem.Flavour AS FullItemFlavour,
+                fullItem.Unit AS FullItemUnit,
+                fullItem.CostPrice AS FullItemCostPrice,
+                fullItem.RetailPrice AS FullItemRetailPrice,
+
+                i.Id AS GroupItemId,
+                i.FilletBarcode,
+
+                filletItem.Barcode AS FilletItemBarcode,
+                filletItem.ItemName AS FilletItemName,
+                filletItem.Flavour AS FilletItemFlavour,
+                filletItem.Unit AS FilletItemUnit,
+                filletItem.CostPrice AS FilletItemCostPrice,
+                filletItem.RetailPrice AS FilletItemRetailPrice
+
+            FROM dbo.FishBarcodeGroups AS g
+
+            LEFT JOIN dbo.FishBarcodeGroupItems AS i
+                ON i.GroupId = g.Id
+
+            /* بيانات الصنف الكامل من Retail */
+            OUTER APPLY (
+                SELECT TOP (1)
+                    LTRIM(RTRIM(iu.barcode)) AS Barcode,
+                    si.a_name AS ItemName,
+                    iu.flavour AS Flavour,
+                    iu.unit AS Unit,
+                    iu.costprice AS CostPrice,
+                    iu.retailprice AS RetailPrice
+
+                FROM dbo.sys_item_units AS iu
+
+                LEFT JOIN dbo.sys_item AS si
+                    ON LTRIM(RTRIM(si.itemean)) =
+                       LTRIM(RTRIM(iu.itemean))
+
+                WHERE LTRIM(RTRIM(iu.itemean)) =
+                      LTRIM(RTRIM(g.Iteamean))
+
+                    AND LTRIM(RTRIM(iu.barcode)) =
+                        LTRIM(RTRIM(g.FullBarcode))
+
+                    AND (iu.transid IS NULL OR iu.transid <> 9)
+
+                    AND EXISTS (
+                        SELECT 1
+                        FROM dbo.sys_item_flags AS f
+                        WHERE LTRIM(RTRIM(f.itemean)) =
+                              LTRIM(RTRIM(iu.itemean))
+                            AND f.unit = iu.unit
+                            AND LTRIM(RTRIM(f.barcode)) =
+                                LTRIM(RTRIM(iu.barcode))
+                            AND f.f27 = 0
+                    )
+
+                ORDER BY
+                    CASE
+                        WHEN iu.transdate IS NULL THEN 0
+                        ELSE 1
+                    END,
+                    iu.transdate ASC
+            ) AS fullItem
+
+            /* بيانات صنف الجزل من Retail */
+            OUTER APPLY (
+                SELECT TOP (1)
+                    LTRIM(RTRIM(iu.barcode)) AS Barcode,
+                    si.a_name AS ItemName,
+                    iu.flavour AS Flavour,
+                    iu.unit AS Unit,
+                    iu.costprice AS CostPrice,
+                    iu.retailprice AS RetailPrice
+
+                FROM dbo.sys_item_units AS iu
+
+                LEFT JOIN dbo.sys_item AS si
+                    ON LTRIM(RTRIM(si.itemean)) =
+                       LTRIM(RTRIM(iu.itemean))
+
+                WHERE LTRIM(RTRIM(iu.itemean)) =
+                      LTRIM(RTRIM(g.Iteamean))
+
+                    AND LTRIM(RTRIM(iu.barcode)) =
+                        LTRIM(RTRIM(i.FilletBarcode))
+
+                    AND (iu.transid IS NULL OR iu.transid <> 9)
+
+                    AND EXISTS (
+                        SELECT 1
+                        FROM dbo.sys_item_flags AS f
+                        WHERE LTRIM(RTRIM(f.itemean)) =
+                              LTRIM(RTRIM(iu.itemean))
+                            AND f.unit = iu.unit
+                            AND LTRIM(RTRIM(f.barcode)) =
+                                LTRIM(RTRIM(iu.barcode))
+                            AND f.f27 = 0
+                    )
+
+                ORDER BY
+                    CASE
+                        WHEN iu.transdate IS NULL THEN 0
+                        ELSE 1
+                    END,
+                    iu.transdate ASC
+            ) AS filletItem
+
+            ORDER BY
+                g.Id,
+                i.Id;
+        `);
+
+        const groupsMap = new Map();
+
+        for (const row of result.recordset ?? []) {
+            if (!groupsMap.has(row.GroupId)) {
+                groupsMap.set(row.GroupId, {
+                    id: row.GroupId,
+                    itemean: cleanText(row.Iteamean),
+                    fullBarcode: cleanText(row.FullBarcode),
+                    enteredByCode: row.EnteredByCode,
+                    createdAt: row.CreatedAt,
+
+                    fullItem: row.FullItemBarcode
+                        ? {
+                            Barcode: cleanText(row.FullItemBarcode),
+                            ProductName: row.FullItemName ?? "",
+                            Flavour: row.FullItemFlavour ?? "",
+                            Unit: row.FullItemUnit ?? "",
+                            CostPrice: row.FullItemCostPrice,
+                            RetailPrice: row.FullItemRetailPrice,
+                        }
+                        : null,
+
+                    filletBarcodes: [],
+                });
+            }
+
+            if (row.FilletBarcode) {
+                groupsMap.get(row.GroupId).filletBarcodes.push({
+                    Barcode: cleanText(row.FilletBarcode),
+                    ProductName: row.FilletItemName ?? "",
+                    Flavour: row.FilletItemFlavour ?? "",
+                    Unit: row.FilletItemUnit ?? "",
+                    CostPrice: row.FilletItemCostPrice,
+                    RetailPrice: row.FilletItemRetailPrice,
+                });
+            }
+        }
+
+        return res.json({
+            success: true,
+            groups: Array.from(groupsMap.values()),
+            groupsCount: groupsMap.size,
+        });
+    } catch (error) {
+        console.error("Fish barcode groups get all error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "حدث خطأ أثناء تحميل جميع روابط السمك الكامل والجزل.",
+            error: error.message,
+        });
+    }
 };
 
 /* -------------------------------------------------------------------------- */
@@ -140,7 +338,7 @@ const getSelection = async (req, res) => {
 
 /* -------------------------------------------------------------------------- */
 /* GET /:itemean                                                              */
-/* Get saved full / fillet mappings                                           */
+/* Get saved full / fillet mappings for one card                              */
 /* -------------------------------------------------------------------------- */
 
 const getGroups = async (req, res) => {
@@ -154,7 +352,6 @@ const getGroups = async (req, res) => {
             });
         }
 
-        // جداول الربط موجودة في قاعدة بيانات Retail.
         const pool = await retailPoolPromise;
 
         const result = await pool.request()
@@ -300,7 +497,6 @@ const saveGroups = async (req, res) => {
     let transaction;
 
     try {
-        // التحقق من الباركودات المفتوحة للبيع في Retail.
         const openBarcodes = await getOpenBarcodes(itemean);
 
         const openBarcodeMap = new Map(
@@ -320,7 +516,6 @@ const saveGroups = async (req, res) => {
                 });
             }
 
-            // Flavour is descriptive only. Saved group role determines type.
             for (const filletBarcode of group.filletBarcodes) {
                 const filletRow = openBarcodeMap.get(filletBarcode);
 
@@ -342,7 +537,6 @@ const saveGroups = async (req, res) => {
             }
         }
 
-        // جميع عمليات الربط والحفظ تتم في Retail.
         const pool = await retailPoolPromise;
 
         transaction = new sql.Transaction(pool);
@@ -444,7 +638,6 @@ const deleteGroup = async (req, res) => {
             });
         }
 
-        // الحذف من قاعدة بيانات Retail.
         const pool = await retailPoolPromise;
 
         const result = await pool.request()
@@ -488,6 +681,7 @@ const deleteGroup = async (req, res) => {
 /* -------------------------------------------------------------------------- */
 
 export default {
+    getAllGroups,
     getSelection,
     getGroups,
     saveGroups,

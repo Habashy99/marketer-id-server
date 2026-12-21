@@ -178,7 +178,6 @@ const getProductAndBarcodes = async (itemean) => {
 /* -------------------------------------------------------------------------- */
 
 const getMappedFullBarcodes = async (itemean) => {
-  // جداول الربط موجودة في قاعدة بيانات Retail.
   const pool = await retailPoolPromise;
 
   const result = await pool
@@ -262,7 +261,6 @@ const fishPricingController = {
 
       // وجود Mapping يعني أن الاختيار يكون من FullBarcode فقط.
       // عدم وجود Mapping يعني استخدام كل الباركودات المفتوحة.
-
       const availableBarcodes =
         fishTypeCode === "whole"
           ? barcodes.filter((row) =>
@@ -306,6 +304,52 @@ const fishPricingController = {
       return res.status(500).json({
         success: false,
         message: "حدث خطأ أثناء البحث واختيار باركودات التكلفة.",
+        error: error.message,
+      });
+    }
+  },
+
+  /* ------------------------------------------------------------------------ */
+  /* Search cards with saved profit margins                                   */
+  /* ------------------------------------------------------------------------ */
+
+  searchMarginCards: async (req, res) => {
+    try {
+      const search = cleanText(req.query.search);
+
+      if (search.length < 2) {
+        return res.json({ success: true, cards: [] });
+      }
+
+      const pool = await retailPoolPromise;
+      const result = await pool
+        .request()
+        .input("search", sql.NVarChar(200), `%${search}%`)
+        .query(`
+          SELECT TOP (50)
+            LTRIM(RTRIM(m.Iteamean)) AS Iteamean,
+            MAX(i.a_name) AS ItemName,
+            MAX(m.CreatedAt) AS LastMarginDate,
+            COUNT(DISTINCT m.Barcode) AS BarcodeCount
+          FROM dbo.FishProfitMargins AS m
+          LEFT JOIN dbo.sys_item AS i
+            ON LTRIM(RTRIM(i.itemean)) = LTRIM(RTRIM(m.Iteamean))
+          WHERE
+            i.a_name LIKE @search
+            OR LTRIM(RTRIM(m.Iteamean)) LIKE @search
+          GROUP BY LTRIM(RTRIM(m.Iteamean))
+          ORDER BY MAX(m.CreatedAt) DESC, LTRIM(RTRIM(m.Iteamean)) ASC;
+        `);
+
+      return res.json({
+        success: true,
+        cards: result.recordset ?? [],
+      });
+    } catch (error) {
+      console.error("searchMarginCards error:", error);
+      return res.status(500).json({
+        success: false,
+        message: "حدث خطأ أثناء البحث عن الكروت التي لها هوامش ربح محفوظة.",
         error: error.message,
       });
     }
@@ -406,18 +450,13 @@ const fishPricingController = {
             bi.SelectionType,
             bi.Notes,
             bi.CreatedAt AS ItemCreatedAt
-
           FROM dbo.FishCostBatches AS b
-
           INNER JOIN dbo.FishTypes AS ft
             ON ft.Id = b.FishTypeId
-
           INNER JOIN dbo.FishCostBatchItems AS bi
             ON bi.BatchId = b.Id
-
           WHERE LTRIM(RTRIM(b.Iteamean)) = @itemean
             AND ft.Code = @fishTypeCode
-
           ORDER BY
             b.CreatedAt DESC,
             b.Id DESC,
@@ -487,10 +526,6 @@ const fishPricingController = {
         row?.RequestedCost ?? row?.requestedCost,
       );
 
-      const notes = cleanText(
-        row?.Notes ?? row?.notes,
-      );
-
       if (
         !barcode ||
         !Number.isFinite(newCost) ||
@@ -501,6 +536,8 @@ const fishPricingController = {
           message: "بيانات أحد الباركودات أو الأسعار غير صحيحة.",
         });
       }
+
+      const notes = cleanText(row?.Notes ?? row?.notes);
 
       if (notes.length > 500) {
         return res.status(400).json({
@@ -522,7 +559,6 @@ const fishPricingController = {
     try {
       // إعادة التحقق من الـ Mapping والباركودات من قواعد البيانات
       // وقت الحفظ، وعدم الاعتماد على الأسعار المرسلة من الواجهة.
-
       const {
         fishTypeCode,
         mappedFullBarcodes,
@@ -619,10 +655,7 @@ const fishPricingController = {
             row.Barcode ?? row.barcode,
           );
 
-          const notes = cleanText(
-            row.Notes ?? row.notes,
-          );
-
+          const notes = cleanText(row.Notes ?? row.notes);
           const currentBarcode = availableByBarcode.get(barcode);
 
           const oldCostPrice = Number(currentBarcode.CostPrice);
@@ -658,11 +691,7 @@ const fishPricingController = {
                 row.SelectionType ?? row.selectionType,
               ) || null,
             )
-            .input(
-              "notes",
-              sql.NVarChar(500),
-              notes || null,
-            )
+            .input("notes", sql.NVarChar(500), notes || null)
             .query(`
               INSERT INTO dbo.FishCostBatchItems
                 (
@@ -714,6 +743,80 @@ const fishPricingController = {
       return res.status(500).json({
         success: false,
         message: "حدث خطأ أثناء حفظ تكاليف السمك.",
+        error: error.message,
+      });
+    }
+  },
+
+  /* ------------------------------------------------------------------------ */
+  /* Delete complete cost batch                                               */
+  /* ------------------------------------------------------------------------ */
+
+  deleteCostBatch: async (req, res) => {
+    const batchId = Number(req.params.batchId);
+
+    if (!Number.isInteger(batchId) || batchId <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: "رقم الدفعة غير صحيح.",
+      });
+    }
+
+    let transaction;
+
+    try {
+      const pool = await retailPoolPromise;
+      transaction = new sql.Transaction(pool);
+      await transaction.begin();
+
+      try {
+        const batchResult = await new sql.Request(transaction)
+          .input("batchId", sql.Int, batchId)
+          .query(`
+            SELECT Id
+            FROM dbo.FishCostBatches WITH (UPDLOCK, HOLDLOCK)
+            WHERE Id = @batchId;
+          `);
+
+        if (!batchResult.recordset?.length) {
+          await transaction.rollback();
+          return res.status(404).json({
+            success: false,
+            message: "دفعة التكلفة غير موجودة.",
+          });
+        }
+
+        await new sql.Request(transaction)
+          .input("batchId", sql.Int, batchId)
+          .query(`
+            DELETE FROM dbo.FishCostBatchItems
+            WHERE BatchId = @batchId;
+          `);
+
+        await new sql.Request(transaction)
+          .input("batchId", sql.Int, batchId)
+          .query(`
+            DELETE FROM dbo.FishCostBatches
+            WHERE Id = @batchId;
+          `);
+
+        await transaction.commit();
+        return res.json({
+          success: true,
+          message: "تم حذف دفعة التكلفة بالكامل بنجاح.",
+          batchId,
+        });
+      } catch (error) {
+        try { await transaction.rollback(); } catch (rollbackError) {
+          console.error("deleteCostBatch rollback error:", rollbackError);
+        }
+        throw error;
+      }
+    } catch (error) {
+      console.error("deleteCostBatch error:", error);
+      return res.status(500).json({
+        success: false,
+        message: "حدث خطأ أثناء حذف دفعة التكلفة.",
         error: error.message,
       });
     }
