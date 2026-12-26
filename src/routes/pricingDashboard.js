@@ -4,7 +4,7 @@ import authMiddleware from "../middlewares/auth.js";
 
 const router = express.Router();
 
-// Main dashboard: poultry, eggs, fish summary.
+// Main dashboard: poultry, egg products and exchange history, fish summary.
 router.get(
   "/",
   authMiddleware,

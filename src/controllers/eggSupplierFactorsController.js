@@ -1,7 +1,4 @@
-import {
-  retailPoolPromise,
-  sql,
-} from "../config/db.js";
+import { retailPoolPromise, sql } from "../config/db.js";
 import { nextcloudConfig } from "../config/nextcloud.js";
 
 /* -------------------------------------------------------------------------- */
@@ -41,8 +38,7 @@ const isValidDate = (value) => {
   const date = new Date(`${value}T00:00:00.000Z`);
 
   return (
-    !Number.isNaN(date.getTime()) &&
-    date.toISOString().slice(0, 10) === value
+    !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value
   );
 };
 
@@ -55,30 +51,70 @@ const sanitizeFileName = (value = "") =>
     .replace(/[\\/:*?"<>|]/g, "-")
     .replace(/\s+/g, "_");
 
-const ALLOWED_EXTENSIONS = [
-  "jpg",
-  "jpeg",
-  "png",
-  "webp",
-  "pdf",
-  "xls",
-  "xlsx",
-];
+const ALLOWED_EXTENSIONS = ["jpg", "jpeg", "png", "webp", "pdf", "xls", "xlsx"];
 
 const MAX_ATTACHMENT_SIZE = 20 * 1024 * 1024;
 
-const CALCULATION_METHODS = [
-  "AMOUNT_THEN_FACTOR",
-  "FACTOR_THEN_AMOUNT",
-];
+const CALCULATION_METHODS = ["AMOUNT_THEN_FACTOR", "FACTOR_THEN_AMOUNT"];
 
 const normalizeCalculationMethod = (value) =>
-  value === "FACTOR_THEN_AMOUNT"
+  String(value ?? "")
+    .trim()
+    .toUpperCase() === "FACTOR_THEN_AMOUNT"
     ? "FACTOR_THEN_AMOUNT"
     : "AMOUNT_THEN_FACTOR";
 
-const isValidCalculationMethod = (value) =>
-  CALCULATION_METHODS.includes(value);
+const isValidCalculationMethod = (value) => CALCULATION_METHODS.includes(value);
+
+/*
+  توحيد نوع البورصة:
+  AVERAGE / متوسط  => AVERAGE
+  DESERT  / صحراوي => DESERT
+  CITRO   / سيترو  => CITRO
+
+  يتم إرجاع null إذا كانت القيمة غير معروفة،
+  حتى لا يتم تحويل قيمة غير صحيحة إلى صحراوي دون علمنا.
+*/
+const normalizeExchangeMarketType = (value) => {
+  const market = String(value ?? "")
+    .trim()
+    .toUpperCase();
+
+  const marketMap = {
+    AVERAGE: "AVERAGE",
+    متوسط: "AVERAGE",
+
+    DESERT: "DESERT",
+    صحراوي: "DESERT",
+
+    CITRO: "CITRO",
+    سيترو: "CITRO",
+  };
+
+  return marketMap[market] || null;
+};
+
+const getProductExchangeMarket = (product) => {
+  const possibleValues = [
+    product?.exchangeMarketType,
+    product?.productExchangeMarket,
+    product?.marketType,
+    product?.exchangeMarket,
+    product?.ExchangeMarketType,
+  ];
+
+  for (const value of possibleValues) {
+    if (value === undefined || value === null || value === "") {
+      continue;
+    }
+
+    const normalized = normalizeExchangeMarketType(value);
+
+    if (normalized) return normalized;
+  }
+
+  return null;
+};
 
 const normalizeAdditionalAmount = (value, defaultValue = 0) => {
   if (value === undefined || value === null || value === "") {
@@ -115,8 +151,7 @@ const calculateSupplierCost = ({
   }
 
   const result =
-    normalizeCalculationMethod(calculationMethod) ===
-    "FACTOR_THEN_AMOUNT"
+    normalizeCalculationMethod(calculationMethod) === "FACTOR_THEN_AMOUNT"
       ? price * multiplier + amount
       : (price + amount) * multiplier;
 
@@ -145,9 +180,7 @@ function getNextcloudHeaders() {
 }
 
 const getSupplierFactorsRootFolder = () =>
-  [nextcloudConfig.rootFolder, "SupplierFactors"]
-    .filter(Boolean)
-    .join("/");
+  [nextcloudConfig.rootFolder, "SupplierFactors"].filter(Boolean).join("/");
 
 const getWebDavUrl = (relativePath = "") => {
   const baseUrl = nextcloudConfig.webDavUrl.replace(/\/+$/, "");
@@ -167,9 +200,7 @@ const ensureNextcloudDirectories = async (relativeDirectory) => {
   let currentPath = "";
 
   for (const part of relativeDirectory.split("/").filter(Boolean)) {
-    currentPath = currentPath
-      ? `${currentPath}/${part}`
-      : part;
+    currentPath = currentPath ? `${currentPath}/${part}` : part;
 
     const response = await fetch(getWebDavUrl(currentPath), {
       method: "MKCOL",
@@ -298,11 +329,7 @@ const getActiveRetailSuppliers = async () => {
 };
 
 /** HighestFactor is retained for compatibility; actual cost uses factor + amount together. */
-const recalculateHighestFactor = async (
-  request,
-  periodId,
-  productId,
-) => {
+const recalculateHighestFactor = async (request, periodId, productId) => {
   request.input("periodId", sql.BigInt, periodId);
   request.input("productId", sql.BigInt, productId);
 
@@ -356,10 +383,7 @@ class EggSupplierFactorsController {
         branches: result.recordset,
       });
     } catch (error) {
-      console.error(
-        "Egg egg supplier factors branches error:",
-        error,
-      );
+      console.error("Egg egg supplier factors branches error:", error);
 
       return res.status(500).json({
         success: false,
@@ -390,9 +414,7 @@ class EggSupplierFactorsController {
       }
 
       for (const product of products) {
-        const supplier = supplierMap.get(
-          normalizeId(product.SupplierId),
-        );
+        const supplier = supplierMap.get(normalizeId(product.SupplierId));
 
         if (!supplier) continue;
 
@@ -423,10 +445,7 @@ class EggSupplierFactorsController {
         suppliers,
       });
     } catch (error) {
-      console.error(
-        "Get egg supplier factors suppliers error:",
-        error,
-      );
+      console.error("Get egg supplier factors suppliers error:", error);
 
       return res.status(500).json({
         success: false,
@@ -446,10 +465,7 @@ class EggSupplierFactorsController {
       const selectedDate = String(req.query.date || "");
 
       const exchangePromise = isValidDate(selectedDate)
-        ? pool
-            .request()
-            .input("exchangeDate", sql.Date, selectedDate)
-            .query(`
+        ? pool.request().input("exchangeDate", sql.Date, selectedDate).query(`
               WITH RankedPrices AS (
                 SELECT
                   exchange_type_id AS exchangeId,
@@ -486,9 +502,7 @@ class EggSupplierFactorsController {
 
         getSupplierProducts(),
 
-        pool
-          .request()
-          .query(`
+        pool.request().query(`
             SELECT
               Id,
               SupplierId,
@@ -534,9 +548,7 @@ class EggSupplierFactorsController {
             ON sfp.Id = sfb.SupplierFactorProductId;
         `),
 
-        pool
-          .request()
-          .query(`
+        pool.request().query(`
             SELECT
               SupplierFactorId,
               OriginalName,
@@ -593,10 +605,7 @@ class EggSupplierFactorsController {
 
         supplier.products.push(item);
 
-        productMapBySupplier.set(
-          `${supplierId}:${product.ProductId}`,
-          item,
-        );
+        productMapBySupplier.set(`${supplierId}:${product.ProductId}`, item);
       }
 
       /* ------------------------- Periods ---------------------------------- */
@@ -649,9 +658,7 @@ class EggSupplierFactorsController {
       const periodProductMap = new Map();
 
       for (const row of factorsResult.recordset) {
-        const period = periodMap.get(
-          String(row.SupplierFactorId),
-        );
+        const period = periodMap.get(String(row.SupplierFactorId));
 
         if (!period) continue;
 
@@ -661,9 +668,7 @@ class EggSupplierFactorsController {
 
         if (!product) continue;
 
-        period.productFactors[product.key] = Number(
-          row.BaseFactor,
-        );
+        period.productFactors[product.key] = Number(row.BaseFactor);
 
         period.productAdditionalAmounts[product.key] = Number(
           row.BaseAdditionalAmount ?? 0,
@@ -676,25 +681,19 @@ class EggSupplierFactorsController {
           row.ExchangeType || "WHITE",
         ).toLowerCase();
 
-        period.productExchangeMarkets[product.key] = String(
-          row.ExchangeMarketType || "DESERT",
-        ).toUpperCase();
+        period.productExchangeMarkets[product.key] =
+          normalizeExchangeMarketType(row.ExchangeMarketType) || "DESERT";
 
-        periodProductMap.set(
-          String(row.SupplierFactorProductId),
-          {
-            period,
-            product,
-          },
-        );
+        periodProductMap.set(String(row.SupplierFactorProductId), {
+          period,
+          product,
+        });
       }
 
       /* ------------------------- Branch Overrides ------------------------- */
 
       for (const row of overridesResult.recordset) {
-        const item = periodProductMap.get(
-          String(row.SupplierFactorProductId),
-        );
+        const item = periodProductMap.get(String(row.SupplierFactorProductId));
 
         if (!item) continue;
 
@@ -710,12 +709,11 @@ class EggSupplierFactorsController {
           period.additionalAmountOverrides[product.key] = {};
         }
 
-        period.overrides[product.key][branchId] = Number(
-          row.Factor,
-        );
+        period.overrides[product.key][branchId] = Number(row.Factor);
 
-        period.additionalAmountOverrides[product.key][branchId] =
-          Number(row.AdditionalAmount ?? 0);
+        period.additionalAmountOverrides[product.key][branchId] = Number(
+          row.AdditionalAmount ?? 0,
+        );
       }
 
       /* ------------------------- Attachments ------------------------------ */
@@ -723,10 +721,7 @@ class EggSupplierFactorsController {
       const attachmentMap = new Map();
 
       for (const attachment of attachmentsResult.recordset) {
-        attachmentMap.set(
-          String(attachment.SupplierFactorId),
-          attachment,
-        );
+        attachmentMap.set(String(attachment.SupplierFactorId), attachment);
       }
 
       for (const [periodId, period] of periodMap) {
@@ -738,9 +733,7 @@ class EggSupplierFactorsController {
             fileName: attachment.StoredName,
             size: Number(attachment.FileSize),
             type: attachment.MimeType,
-            extension: getFileExtension(
-              attachment.OriginalName,
-            ),
+            extension: getFileExtension(attachment.OriginalName),
           };
         }
       }
@@ -772,10 +765,7 @@ class EggSupplierFactorsController {
         marketExchange,
       });
     } catch (error) {
-      console.error(
-        "Get egg supplier factors data error:",
-        error,
-      );
+      console.error("Get egg supplier factors data error:", error);
 
       return res.status(500).json({
         success: false,
@@ -840,8 +830,7 @@ class EggSupplierFactorsController {
 
           const result = await pool
             .request()
-            .input("supplierId", sql.Int, supplierId)
-            .query(`
+            .input("supplierId", sql.Int, supplierId).query(`
               SELECT TOP (1)
                 supplierno AS id,
                 LTRIM(RTRIM(a_name)) AS name
@@ -894,27 +883,11 @@ class EggSupplierFactorsController {
         .input("supplierId", sql.Int, supplierId)
         .input("startDate", sql.Date, startDate)
         .input("endDate", sql.Date, getPreviousDate(startDate))
-        .input(
-          "originalName",
-          sql.NVarChar(255),
-          file.originalname,
-        )
-        .input(
-          "storedName",
-          sql.NVarChar(255),
-          storedName,
-        )
-        .input(
-          "mimeType",
-          sql.NVarChar(150),
-          file.mimetype,
-        )
+        .input("originalName", sql.NVarChar(255), file.originalname)
+        .input("storedName", sql.NVarChar(255), storedName)
+        .input("mimeType", sql.NVarChar(150), file.mimetype)
         .input("fileSize", sql.BigInt, file.size)
-        .input(
-          "webDavPath",
-          sql.NVarChar(1000),
-          uploadedPath,
-        );
+        .input("webDavPath", sql.NVarChar(1000), uploadedPath);
 
       const latestResult = await request.query(`
         SELECT TOP (1)
@@ -929,10 +902,7 @@ class EggSupplierFactorsController {
 
       if (
         latestPeriod &&
-        startDate <=
-          new Date(latestPeriod.StartDate)
-            .toISOString()
-            .slice(0, 10)
+        startDate <= new Date(latestPeriod.StartDate).toISOString().slice(0, 10)
       ) {
         await transaction.rollback();
 
@@ -944,17 +914,12 @@ class EggSupplierFactorsController {
 
         return res.status(400).json({
           success: false,
-          message:
-            "تاريخ بداية الفترة الجديدة يجب أن يكون بعد بداية آخر فترة",
+          message: "تاريخ بداية الفترة الجديدة يجب أن يكون بعد بداية آخر فترة",
         });
       }
 
       if (latestPeriod) {
-        request.input(
-          "previousPeriodId",
-          sql.BigInt,
-          latestPeriod.Id,
-        );
+        request.input("previousPeriodId", sql.BigInt, latestPeriod.Id);
 
         await request.query(`
           UPDATE dbo.SupplierFactors
@@ -1041,11 +1006,7 @@ class EggSupplierFactorsController {
 
       /* ------------------------- Save Attachment -------------------------- */
 
-      request.input(
-        "attachmentPeriodId",
-        sql.BigInt,
-        periodId,
-      );
+      request.input("attachmentPeriodId", sql.BigInt, periodId);
 
       await request.query(`
         INSERT INTO dbo.SupplierFactorAttachments (
@@ -1071,15 +1032,12 @@ class EggSupplierFactorsController {
       transaction = null;
       uploadedPath = null;
 
-      const recalculation =
-        await runRecalculationAfterSave();
+      const recalculation = await runRecalculationAfterSave();
 
       return res.status(201).json({
         success: true,
 
-        message: getSaveMessage(
-          "تم إنشاء الفترة ورفع المرفق بنجاح",
-        ),
+        message: getSaveMessage("تم إنشاء الفترة ورفع المرفق بنجاح"),
 
         ...recalculation,
 
@@ -1109,10 +1067,7 @@ class EggSupplierFactorsController {
         await deleteFromNextcloud(uploadedPath);
       }
 
-      console.error(
-        "Create supplier factor period error:",
-        error,
-      );
+      console.error("Create supplier factor period error:", error);
 
       return res.status(500).json({
         success: false,
@@ -1148,24 +1103,30 @@ class EggSupplierFactorsController {
       }
 
       const normalizedProducts = [];
+      const seenProductIds = new Set();
 
       for (const product of products) {
-        const productId = Number(product.productId);
+        const productId = Number(product?.productId);
 
-        const factor = normalizeFactor(product.factor);
+        const factor = normalizeFactor(product?.factor);
 
         const additionalAmount = normalizeAdditionalAmount(
-          product.additionalAmount,
+          product?.additionalAmount,
         );
 
-        const type = String(product.type || "").toUpperCase();
+        const type = String(product?.type || "")
+          .trim()
+          .toUpperCase();
 
-        const exchangeMarketType = String(
-          product.exchangeMarketType || "DESERT",
-        ).toUpperCase();
+        /*
+          لا نستخدم DESERT كقيمة افتراضية هنا.
+          يجب أن تصل قيمة نوع البورصة صحيحة من الواجهة،
+          وإلا نرجع رسالة خطأ بدل حفظ قيمة خاطئة.
+        */
+        const exchangeMarketType = getProductExchangeMarket(product);
 
         const calculationMethod = normalizeCalculationMethod(
-          product.calculationMethod,
+          product?.calculationMethod,
         );
 
         if (
@@ -1174,14 +1135,23 @@ class EggSupplierFactorsController {
           factor === null ||
           additionalAmount === null ||
           !["WHITE", "RED", "BALADI"].includes(type) ||
-          !["DESERT", "AVERAGE", "CITRO"].includes(exchangeMarketType) ||
+          !exchangeMarketType ||
           !isValidCalculationMethod(calculationMethod)
         ) {
           return res.status(400).json({
             success: false,
-            message: "بيانات أحد معاملات المنتجات غير صحيحة",
+            message: `بيانات أحد معاملات المنتجات غير صحيحة. رقم المنتج: ${productId || "غير معروف"}`,
           });
         }
+
+        if (seenProductIds.has(productId)) {
+          return res.status(400).json({
+            success: false,
+            message: `المنتج رقم ${productId} مكرر في قائمة الحفظ`,
+          });
+        }
+
+        seenProductIds.add(productId);
 
         normalizedProducts.push({
           productId,
@@ -1224,8 +1194,9 @@ class EggSupplierFactorsController {
         });
       }
 
-      const supplierId =
-        periodResult.recordset[0].SupplierId;
+      const supplierId = periodResult.recordset[0].SupplierId;
+
+      const savedProducts = [];
 
       for (const product of normalizedProducts) {
         const request = new sql.Request(transaction);
@@ -1234,11 +1205,7 @@ class EggSupplierFactorsController {
           .input("periodId", sql.BigInt, periodId)
           .input("productId", sql.BigInt, product.productId)
           .input("supplierId", sql.Int, supplierId)
-          .input(
-            "factor",
-            sql.Decimal(18, 6),
-            product.factor,
-          )
+          .input("factor", sql.Decimal(18, 6), product.factor)
           .input(
             "additionalAmount",
             sql.Decimal(18, 4),
@@ -1266,7 +1233,8 @@ class EggSupplierFactorsController {
             cps.SupplierId = @supplierId
             AND cps.ProductId = @productId
             AND cps.IsActive = 1
-            AND cp.IsActive = 1;
+            AND cp.IsActive = 1
+            AND cp.ProductCategory = 'EGG';
         `);
 
         if (!link.recordset.length) {
@@ -1328,23 +1296,74 @@ class EggSupplierFactorsController {
           periodId,
           product.productId,
         );
+
+        savedProducts.push({
+          productId: product.productId,
+          exchangeType: product.type,
+          exchangeMarketType: product.exchangeMarketType,
+        });
+      }
+
+      /*
+        قراءة القيم بعد الحفظ داخل نفس Transaction
+        للتأكد أن نوع البورصة الذي اختاره المستخدم
+        تم تخزينه بالفعل.
+      */
+      const verificationRequest = new sql.Request(transaction).input(
+        "periodId",
+        sql.BigInt,
+        periodId,
+      );
+
+      const verificationResult = await verificationRequest.query(`
+        SELECT
+          ProductId,
+          ExchangeType,
+          ExchangeMarketType
+        FROM dbo.SupplierFactorProducts
+        WHERE SupplierFactorId = @periodId;
+      `);
+
+      const savedMap = new Map(
+        verificationResult.recordset.map((row) => [
+          Number(row.ProductId),
+          {
+            exchangeType: String(row.ExchangeType || "").toUpperCase(),
+            exchangeMarketType: normalizeExchangeMarketType(
+              row.ExchangeMarketType,
+            ),
+          },
+        ]),
+      );
+
+      for (const product of normalizedProducts) {
+        const saved = savedMap.get(product.productId);
+
+        if (
+          !saved ||
+          saved.exchangeType !== product.type ||
+          saved.exchangeMarketType !== product.exchangeMarketType
+        ) {
+          throw new Error(
+            `Exchange market type verification failed for product ${product.productId}`,
+          );
+        }
       }
 
       await transaction.commit();
 
       transaction = null;
 
-      const recalculation =
-        await runRecalculationAfterSave();
+      const recalculation = await runRecalculationAfterSave();
 
       return res.status(200).json({
         success: true,
 
-        message: getSaveMessage(
-          "تم حفظ معاملات المنتجات بنجاح",
-        ),
+        message: getSaveMessage("تم حفظ معاملات المنتجات بنجاح"),
 
         ...recalculation,
+
+        savedProducts,
       });
     } catch (error) {
       if (transaction) {
@@ -1353,14 +1372,13 @@ class EggSupplierFactorsController {
         } catch {}
       }
 
-      console.error(
-        "Save supplier product factors error:",
-        error,
-      );
+      console.error("Save supplier product factors error:", error);
 
       return res.status(500).json({
         success: false,
         message: "حدث خطأ أثناء حفظ معاملات المنتجات",
+        error: error.message,
+        sqlErrorNumber: error.number,
       });
     }
   }
@@ -1380,26 +1398,22 @@ class EggSupplierFactorsController {
         "factor",
       );
 
-      const hasAdditionalAmount =
-        Object.prototype.hasOwnProperty.call(
-          req.body,
-          "additionalAmount",
-        );
+      const hasAdditionalAmount = Object.prototype.hasOwnProperty.call(
+        req.body,
+        "additionalAmount",
+      );
 
-      const hasCalculationMethod =
-        Object.prototype.hasOwnProperty.call(
-          req.body,
-          "calculationMethod",
-        );
+      const hasCalculationMethod = Object.prototype.hasOwnProperty.call(
+        req.body,
+        "calculationMethod",
+      );
 
       if (
         !Number.isInteger(periodId) ||
         periodId <= 0 ||
         !Number.isInteger(productId) ||
         productId <= 0 ||
-        (!hasFactor &&
-          !hasAdditionalAmount &&
-          !hasCalculationMethod)
+        (!hasFactor && !hasAdditionalAmount && !hasCalculationMethod)
       ) {
         return res.status(400).json({
           success: false,
@@ -1407,9 +1421,7 @@ class EggSupplierFactorsController {
         });
       }
 
-      const factor = hasFactor
-        ? normalizeFactor(req.body.factor)
-        : undefined;
+      const factor = hasFactor ? normalizeFactor(req.body.factor) : undefined;
 
       const additionalAmount = hasAdditionalAmount
         ? normalizeAdditionalAmount(req.body.additionalAmount)
@@ -1422,13 +1434,11 @@ class EggSupplierFactorsController {
       if (
         (hasFactor && factor === null) ||
         (hasAdditionalAmount && additionalAmount === null) ||
-        (hasCalculationMethod &&
-          !isValidCalculationMethod(calculationMethod))
+        (hasCalculationMethod && !isValidCalculationMethod(calculationMethod))
       ) {
         return res.status(400).json({
           success: false,
-          message:
-            "المعامل أو المبلغ الإضافي أو طريقة الحساب غير صحيحة",
+          message: "المعامل أو المبلغ الإضافي أو طريقة الحساب غير صحيحة",
         });
       }
 
@@ -1442,11 +1452,7 @@ class EggSupplierFactorsController {
       const sets = [];
 
       if (hasFactor) {
-        request.input(
-          "factor",
-          sql.Decimal(18, 6),
-          factor,
-        );
+        request.input("factor", sql.Decimal(18, 6), factor);
 
         sets.push(`
           BaseFactor = @factor,
@@ -1459,27 +1465,15 @@ class EggSupplierFactorsController {
       }
 
       if (hasAdditionalAmount) {
-        request.input(
-          "additionalAmount",
-          sql.Decimal(18, 4),
-          additionalAmount,
-        );
+        request.input("additionalAmount", sql.Decimal(18, 4), additionalAmount);
 
-        sets.push(
-          "BaseAdditionalAmount = @additionalAmount",
-        );
+        sets.push("BaseAdditionalAmount = @additionalAmount");
       }
 
       if (hasCalculationMethod) {
-        request.input(
-          "calculationMethod",
-          sql.VarChar(30),
-          calculationMethod,
-        );
+        request.input("calculationMethod", sql.VarChar(30), calculationMethod);
 
-        sets.push(
-          "CalculationMethod = @calculationMethod",
-        );
+        sets.push("CalculationMethod = @calculationMethod");
       }
 
       const result = await request.query(`
@@ -1500,8 +1494,7 @@ class EggSupplierFactorsController {
         SELECT @@ROWCOUNT AS UpdatedCount;
       `);
 
-      const updatedCount =
-        result.recordsets?.[0]?.[0]?.UpdatedCount ?? 0;
+      const updatedCount = result.recordsets?.[0]?.[0]?.UpdatedCount ?? 0;
 
       if (!updatedCount) {
         return res.status(404).json({
@@ -1510,23 +1503,17 @@ class EggSupplierFactorsController {
         });
       }
 
-      const recalculation =
-        await runRecalculationAfterSave();
+      const recalculation = await runRecalculationAfterSave();
 
       return res.status(200).json({
         success: true,
 
-        message: getSaveMessage(
-          "تم تعديل بيانات المنتج بنجاح",
-        ),
+        message: getSaveMessage("تم تعديل بيانات المنتج بنجاح"),
 
         ...recalculation,
       });
     } catch (error) {
-      console.error(
-        "Update supplier product factor error:",
-        error,
-      );
+      console.error("Update supplier product factor error:", error);
 
       return res.status(500).json({
         success: false,
@@ -1554,11 +1541,10 @@ class EggSupplierFactorsController {
         "factor",
       );
 
-      const hasAdditionalAmount =
-        Object.prototype.hasOwnProperty.call(
-          req.body,
-          "additionalAmount",
-        );
+      const hasAdditionalAmount = Object.prototype.hasOwnProperty.call(
+        req.body,
+        "additionalAmount",
+      );
 
       if (
         !Number.isInteger(periodId) ||
@@ -1599,8 +1585,7 @@ class EggSupplierFactorsController {
 
       const branchResult = await retailPool
         .request()
-        .input("branchId", sql.Int, branchId)
-        .query(`
+        .input("branchId", sql.Int, branchId).query(`
           SELECT TOP (1)
             branch
           FROM dbo.sys_branch
@@ -1616,16 +1601,14 @@ class EggSupplierFactorsController {
         });
       }
 
-      /* ------------------------- Administration DB ------------------------ */
+      /* ------------------------- Retail DB -------------------------------- */
 
-      const pool =
-        await retailPoolPromise;
+      const pool = await retailPoolPromise;
 
       const productResult = await pool
         .request()
         .input("periodId", sql.BigInt, periodId)
-        .input("productId", sql.BigInt, productId)
-        .query(`
+        .input("productId", sql.BigInt, productId).query(`
           SELECT
             Id,
             BaseFactor,
@@ -1649,13 +1632,8 @@ class EggSupplierFactorsController {
 
       const currentResult = await pool
         .request()
-        .input(
-          "supplierFactorProductId",
-          sql.BigInt,
-          factorProduct.Id,
-        )
-        .input("branchId", sql.Int, branchId)
-        .query(`
+        .input("supplierFactorProductId", sql.BigInt, factorProduct.Id)
+        .input("branchId", sql.Int, branchId).query(`
           SELECT TOP (1)
             Factor,
             AdditionalAmount
@@ -1669,9 +1647,7 @@ class EggSupplierFactorsController {
 
       const finalFactor = hasFactor
         ? requestedFactor
-        : Number(
-            current?.Factor ?? factorProduct.BaseFactor,
-          );
+        : Number(current?.Factor ?? factorProduct.BaseFactor);
 
       const finalAdditionalAmount = hasAdditionalAmount
         ? requestedAdditional
@@ -1692,22 +1668,10 @@ class EggSupplierFactorsController {
 
       const saveRequest = pool
         .request()
-        .input(
-          "supplierFactorProductId",
-          sql.BigInt,
-          factorProduct.Id,
-        )
+        .input("supplierFactorProductId", sql.BigInt, factorProduct.Id)
         .input("branchId", sql.Int, branchId)
-        .input(
-          "factor",
-          sql.Decimal(18, 6),
-          finalFactor,
-        )
-        .input(
-          "additionalAmount",
-          sql.Decimal(18, 4),
-          finalAdditionalAmount,
-        );
+        .input("factor", sql.Decimal(18, 6), finalFactor)
+        .input("additionalAmount", sql.Decimal(18, 4), finalAdditionalAmount);
 
       if (isDefault) {
         await saveRequest.query(`
@@ -1757,21 +1721,14 @@ class EggSupplierFactorsController {
 
       /* ------------------------- Recalculate Highest ---------------------- */
 
-      await recalculateHighestFactor(
-        pool.request(),
-        periodId,
-        productId,
-      );
+      await recalculateHighestFactor(pool.request(), periodId, productId);
 
-      const recalculation =
-        await runRecalculationAfterSave();
+      const recalculation = await runRecalculationAfterSave();
 
       return res.status(200).json({
         success: true,
 
-        message: getSaveMessage(
-          "تم حفظ تعديلات الفرع بنجاح",
-        ),
+        message: getSaveMessage("تم حفظ تعديلات الفرع بنجاح"),
 
         ...recalculation,
 
@@ -1782,10 +1739,7 @@ class EggSupplierFactorsController {
         },
       });
     } catch (error) {
-      console.error(
-        "Save branch factor override error:",
-        error,
-      );
+      console.error("Save branch factor override error:", error);
 
       return res.status(500).json({
         success: false,
@@ -1822,15 +1776,13 @@ class EggSupplierFactorsController {
         });
       }
 
-      const pool =
-        await retailPoolPromise;
+      const pool = await retailPoolPromise;
 
       await pool
         .request()
         .input("periodId", sql.BigInt, periodId)
         .input("productId", sql.BigInt, productId)
-        .input("branchId", sql.Int, branchId)
-        .query(`
+        .input("branchId", sql.Int, branchId).query(`
           DELETE sfb
           FROM dbo.SupplierFactorBranchOverrides sfb
           INNER JOIN dbo.SupplierFactorProducts sfp
@@ -1841,14 +1793,9 @@ class EggSupplierFactorsController {
             AND sfb.BranchId = @branchId;
         `);
 
-      await recalculateHighestFactor(
-        pool.request(),
-        periodId,
-        productId,
-      );
+      await recalculateHighestFactor(pool.request(), periodId, productId);
 
-      const recalculation =
-        await runRecalculationAfterSave();
+      const recalculation = await runRecalculationAfterSave();
 
       return res.status(200).json({
         success: true,
@@ -1860,10 +1807,7 @@ class EggSupplierFactorsController {
         ...recalculation,
       });
     } catch (error) {
-      console.error(
-        "Reset branch factor error:",
-        error,
-      );
+      console.error("Reset branch factor error:", error);
 
       return res.status(500).json({
         success: false,
@@ -1889,17 +1833,12 @@ class EggSupplierFactorsController {
         });
       }
 
-      const pool =
-        await retailPoolPromise;
+      const pool = await retailPoolPromise;
 
       const request = pool
         .request()
         .input("date", sql.Date, date)
-        .input(
-          "search",
-          sql.NVarChar(250),
-          `%${search}%`,
-        );
+        .input("search", sql.NVarChar(250), `%${search}%`);
 
       const result = await request.query(`
         WITH MarketPrices AS (
@@ -1956,23 +1895,24 @@ class EggSupplierFactorsController {
 
         INNER JOIN MarketPrices mp
           ON mp.rn = 1
-          AND UPPER(mp.EggType) = UPPER(sfp.ExchangeType)
+          AND UPPER(LTRIM(RTRIM(mp.EggType))) =
+              UPPER(LTRIM(RTRIM(sfp.ExchangeType)))
           AND (
             (
-              sfp.ExchangeMarketType = 'DESERT'
-              AND mp.IsAverage = 0
-              AND mp.ExchangeName = N'صحراوي'
+              UPPER(LTRIM(RTRIM(sfp.ExchangeMarketType))) = 'DESERT'
+              AND ISNULL(mp.IsAverage, 0) = 0
+              AND LTRIM(RTRIM(mp.ExchangeName)) = N'صحراوي'
             )
             OR
             (
-              sfp.ExchangeMarketType = 'AVERAGE'
-              AND mp.IsAverage = 1
+              UPPER(LTRIM(RTRIM(sfp.ExchangeMarketType))) = 'AVERAGE'
+              AND ISNULL(mp.IsAverage, 0) = 1
             )
             OR
             (
-              sfp.ExchangeMarketType = 'CITRO'
-              AND mp.IsAverage = 0
-              AND mp.ExchangeName = N'سيترو'
+              UPPER(LTRIM(RTRIM(sfp.ExchangeMarketType))) = 'CITRO'
+              AND ISNULL(mp.IsAverage, 0) = 0
+              AND LTRIM(RTRIM(mp.ExchangeName)) = N'سيترو'
             )
           )
 
@@ -2060,9 +2000,7 @@ class EggSupplierFactorsController {
 
       const retailPool = await retailPoolPromise;
 
-      const suppliersResult = await retailPool
-        .request()
-        .query(`
+      const suppliersResult = await retailPool.request().query(`
           SELECT
             supplierno AS id,
             LTRIM(RTRIM(a_name)) AS name
@@ -2082,8 +2020,7 @@ class EggSupplierFactorsController {
       const rows = result.recordset.map((row) => ({
         supplierId: row.SupplierId,
 
-        supplierName:
-          supplierNames.get(normalizeId(row.SupplierId)) || "",
+        supplierName: supplierNames.get(normalizeId(row.SupplierId)) || "",
 
         productId: row.ProductId,
 
@@ -2097,9 +2034,8 @@ class EggSupplierFactorsController {
 
         type: String(row.ExchangeType).toLowerCase(),
 
-        exchangeMarketType: String(
-          row.ExchangeMarketType || "DESERT",
-        ),
+        exchangeMarketType:
+          normalizeExchangeMarketType(row.ExchangeMarketType) || "DESERT",
 
         exchangeDate: row.ExchangeDate,
 
@@ -2109,13 +2045,9 @@ class EggSupplierFactorsController {
 
         highestFactor: Number(row.HighestFactor),
 
-        additionalAmount: Number(
-          row.HighestAdditionalAmount ?? 0,
-        ),
+        additionalAmount: Number(row.HighestAdditionalAmount ?? 0),
 
-        calculationMethod: normalizeCalculationMethod(
-          row.CalculationMethod,
-        ),
+        calculationMethod: normalizeCalculationMethod(row.CalculationMethod),
 
         cost: Number(row.CostPrice),
       }));
@@ -2127,10 +2059,7 @@ class EggSupplierFactorsController {
         rows,
       });
     } catch (error) {
-      console.error(
-        "Get supplier cost register error:",
-        error,
-      );
+      console.error("Get supplier cost register error:", error);
 
       return res.status(500).json({
         success: false,
@@ -2154,13 +2083,11 @@ class EggSupplierFactorsController {
         });
       }
 
-      const pool =
-        await retailPoolPromise;
+      const pool = await retailPoolPromise;
 
       const result = await pool
         .request()
-        .input("periodId", sql.BigInt, periodId)
-        .query(`
+        .input("periodId", sql.BigInt, periodId).query(`
           SELECT TOP (1)
             OriginalName,
             MimeType,
@@ -2178,13 +2105,10 @@ class EggSupplierFactorsController {
         });
       }
 
-      const response = await fetch(
-        getWebDavUrl(attachment.WebDavPath),
-        {
-          method: "GET",
-          headers: getNextcloudHeaders(),
-        },
-      );
+      const response = await fetch(getWebDavUrl(attachment.WebDavPath), {
+        method: "GET",
+        headers: getNextcloudHeaders(),
+      });
 
       if (!response.ok) {
         return res.status(502).json({
@@ -2193,9 +2117,7 @@ class EggSupplierFactorsController {
         });
       }
 
-      const buffer = Buffer.from(
-        await response.arrayBuffer(),
-      );
+      const buffer = Buffer.from(await response.arrayBuffer());
 
       res.setHeader(
         "Content-Type",
@@ -2209,17 +2131,11 @@ class EggSupplierFactorsController {
         )}`,
       );
 
-      res.setHeader(
-        "Content-Length",
-        buffer.length,
-      );
+      res.setHeader("Content-Length", buffer.length);
 
       return res.status(200).send(buffer);
     } catch (error) {
-      console.error(
-        "Download supplier factor attachment error:",
-        error,
-      );
+      console.error("Download supplier factor attachment error:", error);
 
       return res.status(500).json({
         success: false,

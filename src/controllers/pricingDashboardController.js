@@ -573,7 +573,8 @@ const pricingDashboardController = {
                   h.egg_type AS eggType,
                   h.egg_type_label_snapshot AS eggTypeLabel,
                   h.price,
-                  h.is_average AS isAverage
+                  h.is_average AS isAverage,
+                  h.save_batch_id AS saveBatchId
                 FROM dbo.EggExchangePriceHistory h
                 WHERE h.exchange_date >= @FromDate
                   AND h.exchange_date < DATEADD(DAY, 1, @ToDate)
@@ -582,7 +583,82 @@ const pricingDashboardController = {
                   h.saved_at ASC,
                   h.id ASC
                 FOR JSON PATH
-              ) AS periodPricesJson;
+              ) AS periodPricesJson,
+
+              (
+                SELECT
+                  cp.Id AS id,
+                  cp.ProductCode AS productCode,
+                  LTRIM(RTRIM(ISNULL(cp.Itemean, ''))) AS itemean,
+                  LTRIM(RTRIM(ISNULL(cp.Barcode, ''))) AS barcode,
+                  cp.ProductName AS name,
+                  cp.BaseUnit AS baseUnit,
+                  cp.CreatedAt AS createdAt
+                FROM dbo.CostProducts cp
+                WHERE cp.IsActive = 1
+                  AND UPPER(LTRIM(RTRIM(ISNULL(cp.ProductCategory, '')))) = 'EGG'
+                ORDER BY cp.ProductName
+                FOR JSON PATH
+              ) AS basicProductsJson,
+
+              (
+                SELECT
+                  manufactured.Id AS id,
+                  manufactured.ProductCode AS productCode,
+                  LTRIM(RTRIM(ISNULL(manufactured.Itemean, ''))) AS itemean,
+                  LTRIM(RTRIM(ISNULL(manufactured.Barcode, ''))) AS barcode,
+                  manufactured.ProductName AS name,
+                  manufactured.BaseUnit AS baseUnit,
+                  recipe.Id AS recipeId,
+                  recipe.EffectiveDate AS costDate,
+                  recipe.OutputQuantity AS outputQuantity,
+                  currentCost.TotalCost AS totalCost,
+                  currentCost.UnitCost AS unitCost,
+                  JSON_QUERY((
+                    SELECT
+                      recipeItem.Id AS id,
+                      component.Id AS componentProductId,
+                      component.ProductName AS productName,
+                      LTRIM(RTRIM(ISNULL(component.Barcode, ''))) AS barcode,
+                      LTRIM(RTRIM(ISNULL(component.Itemean, ''))) AS itemean,
+                      recipeItem.Quantity AS eggsUsed,
+                      recipeItem.Notes AS notes
+                    FROM dbo.ProductRecipeItems recipeItem
+                    INNER JOIN dbo.CostProducts component
+                      ON component.Id = recipeItem.ComponentProductId
+                    WHERE recipeItem.RecipeId = recipe.Id
+                      AND component.IsActive = 1
+                      AND UPPER(LTRIM(RTRIM(ISNULL(component.ProductCategory, '')))) = 'EGG'
+                    ORDER BY recipeItem.SortOrder, recipeItem.Id
+                    FOR JSON PATH
+                  )) AS ingredients
+                FROM dbo.CostProducts manufactured
+                INNER JOIN dbo.ProductRecipes recipe
+                  ON recipe.ProductId = manufactured.Id
+                 AND recipe.IsActive = 1
+                OUTER APPLY (
+                  SELECT TOP (1)
+                    pcc.TotalCost,
+                    pcc.UnitCost
+                  FROM dbo.ProductCurrentCosts pcc
+                  WHERE pcc.ProductId = manufactured.Id
+                    AND pcc.EffectiveDate < DATEADD(DAY, 1, @AsOfDate)
+                  ORDER BY pcc.EffectiveDate DESC, pcc.Id DESC
+                ) currentCost
+                WHERE manufactured.IsActive = 1
+                  AND UPPER(LTRIM(RTRIM(ISNULL(manufactured.ProductCategory, '')))) = 'EGG_MANUFACTURED'
+                  AND EXISTS (
+                    SELECT 1
+                    FROM dbo.ProductRecipeItems recipeItem
+                    INNER JOIN dbo.CostProducts component
+                      ON component.Id = recipeItem.ComponentProductId
+                    WHERE recipeItem.RecipeId = recipe.Id
+                      AND component.IsActive = 1
+                      AND UPPER(LTRIM(RTRIM(ISNULL(component.ProductCategory, '')))) = 'EGG'
+                  )
+                ORDER BY manufactured.ProductName
+                FOR JSON PATH
+              ) AS manufacturedProductsJson;
           `),
       ]);
 
@@ -650,6 +726,8 @@ const pricingDashboardController = {
 
       let eggLatestPrices = [];
       let eggPeriodPrices = [];
+      let eggBasicProducts = [];
+      let eggManufacturedProducts = [];
 
       try {
         eggLatestPrices = eggsRow.latestPricesJson
@@ -658,6 +736,14 @@ const pricingDashboardController = {
 
         eggPeriodPrices = eggsRow.periodPricesJson
           ? JSON.parse(eggsRow.periodPricesJson)
+          : [];
+
+        eggBasicProducts = eggsRow.basicProductsJson
+          ? JSON.parse(eggsRow.basicProductsJson)
+          : [];
+
+        eggManufacturedProducts = eggsRow.manufacturedProductsJson
+          ? JSON.parse(eggsRow.manufacturedProductsJson)
           : [];
       } catch (error) {
         console.error(
@@ -724,6 +810,8 @@ const pricingDashboardController = {
           latestExchangeDate: eggsRow.latestExchangeDate ?? null,
           latestPrices: eggLatestPrices,
           periodPrices: eggPeriodPrices,
+          basicProducts: eggBasicProducts,
+          manufacturedProducts: eggManufacturedProducts,
         },
       });
     } catch (error) {

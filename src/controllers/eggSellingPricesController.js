@@ -1,3 +1,4 @@
+
 import {
   retailPoolPromise,
   sql,
@@ -19,7 +20,9 @@ const toText = (value) => String(value ?? "").trim();
 
 const toNumber = (value, fallback = 0) => {
   if (value === null || value === undefined || value === "") return fallback;
+
   const number = Number(value);
+
   return Number.isFinite(number) ? number : fallback;
 };
 
@@ -31,15 +34,20 @@ const isValidDate = (value) => {
   const date = new Date(`${text}T00:00:00.000Z`);
 
   return (
-    !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === text
+    !Number.isNaN(date.getTime()) &&
+    date.toISOString().slice(0, 10) === text
   );
 };
 
 const getDate = (value) =>
-  isValidDate(value) ? toText(value) : new Date().toISOString().slice(0, 10);
+  isValidDate(value)
+    ? toText(value)
+    : new Date().toISOString().slice(0, 10);
 
 const getUserCode = (req) => {
-  const value = Number(req.user?.code ?? req.user?.userCode ?? req.user?.id);
+  const value = Number(
+    req.user?.code ?? req.user?.userCode ?? req.user?.id,
+  );
 
   return Number.isInteger(value) && value > 0 ? value : null;
 };
@@ -52,7 +60,8 @@ const getMarginValue = (value) => {
     : null;
 };
 
-const validateCategory = (value) => SELLING_CATEGORIES.includes(toText(value));
+const validateCategory = (value) =>
+  SELLING_CATEGORIES.includes(toText(value));
 
 const normalizeEggType = (value) => {
   const type = toText(value).toUpperCase();
@@ -66,7 +75,10 @@ const sendError = (res, error, message) => {
   return res.status(500).json({
     success: false,
     message,
-    error: process.env.NODE_ENV === "development" ? error.message : undefined,
+    error:
+      process.env.NODE_ENV === "development"
+        ? error.message
+        : undefined,
   });
 };
 
@@ -77,7 +89,9 @@ const sendError = (res, error, message) => {
 const getRetailSupplierNames = async (supplierIds) => {
   const ids = [
     ...new Set(
-      supplierIds.map(Number).filter((id) => Number.isInteger(id) && id > 0),
+      supplierIds
+        .map(Number)
+        .filter((id) => Number.isInteger(id) && id > 0),
     ),
   ];
 
@@ -103,7 +117,12 @@ const getRetailSupplierNames = async (supplierIds) => {
     WHERE supplierno IN (${params.join(",")});
   `);
 
-  return new Map(result.recordset.map((row) => [Number(row.supplierId), row]));
+  return new Map(
+    result.recordset.map((row) => [
+      Number(row.supplierId),
+      row,
+    ]),
+  );
 };
 
 // =====================================================
@@ -111,11 +130,9 @@ const getRetailSupplierNames = async (supplierIds) => {
 // =====================================================
 
 const getProductIdentity = async (transaction, productId) => {
-  const result = await new sql.Request(transaction).input(
-    "ProductId",
-    sql.BigInt,
-    productId,
-  ).query(`
+  const result = await new sql.Request(transaction)
+    .input("ProductId", sql.BigInt, productId)
+    .query(`
       SELECT TOP (1)
         Id AS productId,
         LTRIM(RTRIM(ISNULL(Itemean, ''))) AS itemean,
@@ -226,7 +243,9 @@ class EggSellingPricesController {
       const pool = await retailPoolPromise;
       const asOfDate = getDate(req.query.date);
 
-      const result = await pool.request().input("AsOfDate", sql.Date, asOfDate)
+      const result = await pool
+        .request()
+        .input("AsOfDate", sql.Date, asOfDate)
         .query(`
           SELECT
             cp.Id AS productId,
@@ -284,13 +303,55 @@ class EggSellingPricesController {
 
                 AND (
                   (
-                    UPPER(LTRIM(RTRIM(ISNULL(sfp.ExchangeMarketType, '')))) = 'DESERT'
-                    AND h.exchange_name_snapshot = N'صحراوي'
+                    UPPER(
+                      LTRIM(
+                        RTRIM(
+                          ISNULL(sfp.ExchangeMarketType, '')
+                        )
+                      )
+                    ) = 'DESERT'
+
+                    AND ISNULL(h.is_average, 0) = 0
+
+                    AND LTRIM(
+                      RTRIM(
+                        ISNULL(h.exchange_name_snapshot, N'')
+                      )
+                    ) = N'صحراوي'
                   )
+
                   OR
+
                   (
-                    UPPER(LTRIM(RTRIM(ISNULL(sfp.ExchangeMarketType, '')))) = 'CITRO'
-                    AND h.exchange_name_snapshot = N'سيترو'
+                    UPPER(
+                      LTRIM(
+                        RTRIM(
+                          ISNULL(sfp.ExchangeMarketType, '')
+                        )
+                      )
+                    ) = 'AVERAGE'
+
+                    AND ISNULL(h.is_average, 0) = 1
+                  )
+
+                  OR
+
+                  (
+                    UPPER(
+                      LTRIM(
+                        RTRIM(
+                          ISNULL(sfp.ExchangeMarketType, '')
+                        )
+                      )
+                    ) = 'CITRO'
+
+                    AND ISNULL(h.is_average, 0) = 0
+
+                    AND LTRIM(
+                      RTRIM(
+                        ISNULL(h.exchange_name_snapshot, N'')
+                      )
+                    ) = N'سيترو'
                   )
                 )
 
@@ -306,7 +367,10 @@ class EggSellingPricesController {
                 candidates.AdditionalAmount,
 
                 CASE
-                  WHEN ISNULL(sfp.CalculationMethod, 'AMOUNT_THEN_FACTOR') = 'FACTOR_THEN_AMOUNT'
+                  WHEN ISNULL(
+                    sfp.CalculationMethod,
+                    'AMOUNT_THEN_FACTOR'
+                  ) = 'FACTOR_THEN_AMOUNT'
                     THEN 'FACTOR_THEN_AMOUNT'
                   ELSE 'AMOUNT_THEN_FACTOR'
                 END AS CalculationMethod,
@@ -316,12 +380,20 @@ class EggSellingPricesController {
                 CAST(
                   ROUND(
                     CASE
-                      WHEN ISNULL(sfp.CalculationMethod, 'AMOUNT_THEN_FACTOR') = 'FACTOR_THEN_AMOUNT'
-                        THEN market.MarketPrice * candidates.Factor
-                             + candidates.AdditionalAmount
+                      WHEN ISNULL(
+                        sfp.CalculationMethod,
+                        'AMOUNT_THEN_FACTOR'
+                      ) = 'FACTOR_THEN_AMOUNT'
+
+                        THEN
+                          market.MarketPrice * candidates.Factor
+                          + candidates.AdditionalAmount
+
                       ELSE
-                        (market.MarketPrice + candidates.AdditionalAmount)
-                        * candidates.Factor
+                        (
+                          market.MarketPrice
+                          + candidates.AdditionalAmount
+                        ) * candidates.Factor
                     END,
                     4
                   ) AS DECIMAL(18,4)
@@ -350,12 +422,20 @@ class EggSellingPricesController {
 
               ORDER BY
                 CASE
-                  WHEN ISNULL(sfp.CalculationMethod, 'AMOUNT_THEN_FACTOR') = 'FACTOR_THEN_AMOUNT'
-                    THEN market.MarketPrice * candidates.Factor
-                         + candidates.AdditionalAmount
+                  WHEN ISNULL(
+                    sfp.CalculationMethod,
+                    'AMOUNT_THEN_FACTOR'
+                  ) = 'FACTOR_THEN_AMOUNT'
+
+                    THEN
+                      market.MarketPrice * candidates.Factor
+                      + candidates.AdditionalAmount
+
                   ELSE
-                    (market.MarketPrice + candidates.AdditionalAmount)
-                    * candidates.Factor
+                    (
+                      market.MarketPrice
+                      + candidates.AdditionalAmount
+                    ) * candidates.Factor
                 END DESC
             ) selected
 
@@ -373,27 +453,46 @@ class EggSellingPricesController {
           ) bestCost
 
           WHERE cp.IsActive = 1
-            AND UPPER(LTRIM(RTRIM(ISNULL(cp.ProductCategory, '')))) = 'EGG'
+            AND UPPER(
+              LTRIM(
+                RTRIM(
+                  ISNULL(cp.ProductCategory, '')
+                )
+              )
+            ) = 'EGG'
 
           ORDER BY cp.ProductName;
         `);
 
+      // =================================================
       // أسماء الموردين من قاعدة Retail
+      // =================================================
+
       const supplierIds = result.recordset
         .map((row) => row.supplierId)
         .filter((id) => id !== null);
 
       const supplierNames = await getRetailSupplierNames(supplierIds);
 
-      // هوامش الربح الفعالة من قاعدة Jomleh
+      // =================================================
+      // هوامش الربح الفعالة من قاعدة Retail
+      // =================================================
+
       const marginsMap = await getActiveMarginsMap(pool);
+
+      // =================================================
+      // تجهيز المنتجات وأسعار البيع
+      // =================================================
 
       const products = result.recordset.map((row) => {
         const key = `${row.itemean}|${row.barcode}|${row.eggType}`;
 
         const margins = marginsMap.get(key) || {};
 
-        const cost = row.highestCost === null ? null : Number(row.highestCost);
+        const cost =
+          row.highestCost === null
+            ? null
+            : Number(row.highestCost);
 
         const supplier =
           row.supplierId == null
@@ -402,44 +501,40 @@ class EggSellingPricesController {
 
         const sellingPrices = {};
 
-        // =============================================
-        // حساب سعر البيع لكل منطقة
-        // لا يوجد سعر بيع بدون هامش محفوظ وفعال
-        // =============================================
-
         const categoryData = SELLING_CATEGORIES.map((category) => {
           const margin = margins[category] || null;
 
           const hasMargin = margin !== null;
           const hasCost = cost !== null;
 
-          const profitMargin = hasMargin ? Number(margin.profitMargin) : null;
+          const profitMargin = hasMargin
+            ? Number(margin.profitMargin)
+            : null;
 
           const additionalAmount = hasMargin
             ? Number(margin.additionalAmount || 0)
             : null;
 
-          // لا نحسب سعر البيع إذا لم توجد تكلفة أو هامش محفوظ
           const sellingPrice =
             hasCost && hasMargin
-              ? Math.round(cost * (1 + profitMargin / 100) + additionalAmount)
+              ? Math.round(
+                  cost * (1 + profitMargin / 100) +
+                  additionalAmount,
+                )
               : null;
 
           sellingPrices[category] = sellingPrice;
 
           return {
             category,
-
             marginId: margin?.id ?? null,
-
             profitMargin,
-
             additionalAmount,
-
             sellingPrice,
-
-            profit: sellingPrice === null ? null : sellingPrice - cost,
-
+            profit:
+              sellingPrice === null
+                ? null
+                : sellingPrice - cost,
             createdAt: margin?.createdAt ?? null,
           };
         });
@@ -456,12 +551,18 @@ class EggSellingPricesController {
                 supplierEnglishName: supplier.supplierEnglishName,
 
                 exchangePrice:
-                  row.exchangePrice === null ? null : Number(row.exchangePrice),
+                  row.exchangePrice === null
+                    ? null
+                    : Number(row.exchangePrice),
 
                 factor:
-                  row.appliedFactor === null ? null : Number(row.appliedFactor),
+                  row.appliedFactor === null
+                    ? null
+                    : Number(row.appliedFactor),
 
-                additionalAmount: Number(row.appliedAdditionalAmount || 0),
+                additionalAmount: Number(
+                  row.appliedAdditionalAmount || 0,
+                ),
 
                 cost,
 
@@ -472,9 +573,7 @@ class EggSellingPricesController {
             : null,
 
           margins,
-
           sellingPrices,
-
           categoryData,
         };
       });
@@ -486,7 +585,11 @@ class EggSellingPricesController {
         products,
       });
     } catch (error) {
-      return sendError(res, error, "تعذر حساب تكاليف وأسعار بيع البيض");
+      return sendError(
+        res,
+        error,
+        "تعذر حساب تكاليف وأسعار بيع البيض",
+      );
     }
   }
 
@@ -502,7 +605,11 @@ class EggSellingPricesController {
       let where = "WHERE m.IsActive = 1";
 
       if (req.query.productId) {
-        request.input("ProductId", sql.BigInt, Number(req.query.productId));
+        request.input(
+          "ProductId",
+          sql.BigInt,
+          Number(req.query.productId),
+        );
 
         where += " AND cp.Id = @ProductId";
       }
@@ -545,7 +652,13 @@ class EggSellingPricesController {
 
           WHERE LTRIM(RTRIM(ISNULL(c.Itemean, ''))) = m.Iteamean
             AND LTRIM(RTRIM(ISNULL(c.Barcode, ''))) = m.Barcode
-            AND UPPER(LTRIM(RTRIM(ISNULL(c.ProductCategory, '')))) = 'EGG'
+            AND UPPER(
+              LTRIM(
+                RTRIM(
+                  ISNULL(c.ProductCategory, '')
+                )
+              )
+            ) = 'EGG'
 
           ORDER BY
             c.IsActive DESC,
@@ -565,7 +678,11 @@ class EggSellingPricesController {
         margins: result.recordset,
       });
     } catch (error) {
-      return sendError(res, error, "تعذر جلب هوامش ربح البيض");
+      return sendError(
+        res,
+        error,
+        "تعذر جلب هوامش ربح البيض",
+      );
     }
   }
 
@@ -582,7 +699,9 @@ class EggSellingPricesController {
       const productId = Number(req.body?.productId);
       const createdBy = getUserCode(req);
 
-      const margins = Array.isArray(req.body?.margins) ? req.body.margins : [];
+      const margins = Array.isArray(req.body?.margins)
+        ? req.body.margins
+        : [];
 
       if (!Number.isInteger(productId) || productId <= 0) {
         return res.status(400).json({
@@ -619,8 +738,9 @@ class EggSellingPricesController {
       }
 
       if (
-        new Set(normalized.map((item) => item.sellingCategory)).size !==
-        normalized.length
+        new Set(
+          normalized.map((item) => item.sellingCategory),
+        ).size !== normalized.length
       ) {
         return res.status(400).json({
           success: false,
@@ -632,17 +752,26 @@ class EggSellingPricesController {
 
       await transaction.begin();
 
-      const product = await getProductIdentity(transaction, productId);
+      const product = await getProductIdentity(
+        transaction,
+        productId,
+      );
 
       if (!product) {
-        throw new Error("المنتج غير موجود أو غير نشط أو ليس ضمن تصنيف البيض.");
+        throw new Error(
+          "المنتج غير موجود أو غير نشط أو ليس ضمن تصنيف البيض.",
+        );
       }
 
       if (!product.itemean || !product.barcode) {
-        throw new Error("المنتج لا يحتوي على كود صنف وباركود صالحين.");
+        throw new Error(
+          "المنتج لا يحتوي على كود صنف وباركود صالحين.",
+        );
       }
 
-      const eggType = normalizeEggType(req.body?.eggType || product.eggType);
+      const eggType = normalizeEggType(
+        req.body?.eggType || product.eggType,
+      );
 
       if (!eggType) {
         throw new Error(
@@ -659,8 +788,16 @@ class EggSellingPricesController {
           .input("Iteamean", sql.NVarChar(100), product.itemean)
           .input("Barcode", sql.NVarChar(100), product.barcode)
           .input("EggType", sql.NVarChar(20), eggType)
-          .input("SellingCategory", sql.NVarChar(100), margin.sellingCategory)
-          .input("ProfitMargin", sql.Decimal(9, 4), margin.profitMargin)
+          .input(
+            "SellingCategory",
+            sql.NVarChar(100),
+            margin.sellingCategory,
+          )
+          .input(
+            "ProfitMargin",
+            sql.Decimal(9, 4),
+            margin.profitMargin,
+          )
           .input(
             "AdditionalAmount",
             sql.Decimal(18, 4),
@@ -742,14 +879,23 @@ class EggSellingPricesController {
           .input("Iteamean", sql.NVarChar(100), product.itemean)
           .input("Barcode", sql.NVarChar(100), product.barcode)
           .input("EggType", sql.NVarChar(20), eggType)
-          .input("SellingCategory", sql.NVarChar(100), margin.sellingCategory)
-          .input("ProfitMargin", sql.Decimal(9, 4), margin.profitMargin)
+          .input(
+            "SellingCategory",
+            sql.NVarChar(100),
+            margin.sellingCategory,
+          )
+          .input(
+            "ProfitMargin",
+            sql.Decimal(9, 4),
+            margin.profitMargin,
+          )
           .input(
             "AdditionalAmount",
             sql.Decimal(18, 4),
             margin.additionalAmount,
           )
-          .input("UserCode", sql.Int, createdBy).query(`
+          .input("UserCode", sql.Int, createdBy)
+          .query(`
             INSERT INTO dbo.EggProfitMargins
             (
               Iteamean,
@@ -795,7 +941,8 @@ class EggSellingPricesController {
       for (const row of inserted.filter(Boolean)) {
         await new sql.Request(transaction)
           .input("MarginId", sql.BigInt, row.id)
-          .input("UserCode", sql.Int, createdBy).query(`
+          .input("UserCode", sql.Int, createdBy)
+          .query(`
             INSERT INTO dbo.EggProfitMarginsHistory
             (
               MarginId,
@@ -870,9 +1017,14 @@ class EggSellingPricesController {
     try {
       const id = Number(req.params.id);
 
-      const profitMargin = getMarginValue(req.body?.profitMargin);
+      const profitMargin = getMarginValue(
+        req.body?.profitMargin,
+      );
 
-      const additionalAmount = toNumber(req.body?.additionalAmount, 0);
+      const additionalAmount = toNumber(
+        req.body?.additionalAmount,
+        0,
+      );
 
       const updatedBy = getUserCode(req);
 
@@ -884,7 +1036,8 @@ class EggSellingPricesController {
       ) {
         return res.status(400).json({
           success: false,
-          message: "رقم السجل أو نسبة الربح أو المبلغ الإضافي غير صحيح.",
+          message:
+            "رقم السجل أو نسبة الربح أو المبلغ الإضافي غير صحيح.",
         });
       }
 
@@ -894,11 +1047,9 @@ class EggSellingPricesController {
 
       await transaction.begin();
 
-      const current = await new sql.Request(transaction).input(
-        "Id",
-        sql.BigInt,
-        id,
-      ).query(`
+      const current = await new sql.Request(transaction)
+        .input("Id", sql.BigInt, id)
+        .query(`
           SELECT *
           FROM dbo.EggProfitMargins WITH (UPDLOCK, HOLDLOCK)
           WHERE id = @Id
@@ -906,14 +1057,25 @@ class EggSellingPricesController {
         `);
 
       if (!current.recordset.length) {
-        throw new Error("سجل هامش الربح غير موجود أو لم يعد فعالًا.");
+        throw new Error(
+          "سجل هامش الربح غير موجود أو لم يعد فعالًا.",
+        );
       }
 
       const updated = await new sql.Request(transaction)
         .input("Id", sql.BigInt, id)
-        .input("ProfitMargin", sql.Decimal(9, 4), profitMargin)
-        .input("AdditionalAmount", sql.Decimal(18, 4), additionalAmount)
-        .input("UserCode", sql.Int, updatedBy).query(`
+        .input(
+          "ProfitMargin",
+          sql.Decimal(9, 4),
+          profitMargin,
+        )
+        .input(
+          "AdditionalAmount",
+          sql.Decimal(18, 4),
+          additionalAmount,
+        )
+        .input("UserCode", sql.Int, updatedBy)
+        .query(`
           UPDATE dbo.EggProfitMargins
 
           SET
@@ -938,7 +1100,8 @@ class EggSellingPricesController {
 
       await new sql.Request(transaction)
         .input("Id", sql.BigInt, id)
-        .input("UserCode", sql.Int, updatedBy).query(`
+        .input("UserCode", sql.Int, updatedBy)
+        .query(`
           INSERT INTO dbo.EggProfitMarginsHistory
           (
             MarginId,
@@ -986,7 +1149,11 @@ class EggSellingPricesController {
         } catch {}
       }
 
-      return sendError(res, error, error.message || "تعذر تعديل هامش الربح");
+      return sendError(
+        res,
+        error,
+        error.message || "تعذر تعديل هامش الربح",
+      );
     }
   }
 
@@ -1086,7 +1253,9 @@ class EggSellingPricesController {
       `);
 
       if (!result.recordset.length) {
-        throw new Error("سجل هامش الربح غير موجود أو غير فعال.");
+        throw new Error(
+          "سجل هامش الربح غير موجود أو غير فعال.",
+        );
       }
 
       await transaction.commit();
@@ -1102,7 +1271,11 @@ class EggSellingPricesController {
         } catch {}
       }
 
-      return sendError(res, error, error.message || "تعذر حذف هامش الربح");
+      return sendError(
+        res,
+        error,
+        error.message || "تعذر حذف هامش الربح",
+      );
     }
   }
 
@@ -1113,7 +1286,6 @@ class EggSellingPricesController {
   static async getMarginHistory(req, res) {
     try {
       const pool = await retailPoolPromise;
-
       const request = pool.request();
 
       let where = "WHERE 1 = 1";
@@ -1129,7 +1301,11 @@ class EggSellingPricesController {
       }
 
       if (req.query.productId) {
-        request.input("ProductId", sql.BigInt, Number(req.query.productId));
+        request.input(
+          "ProductId",
+          sql.BigInt,
+          Number(req.query.productId),
+        );
 
         where += " AND cp.Id = @ProductId";
       }
@@ -1191,7 +1367,11 @@ class EggSellingPricesController {
         history: result.recordset,
       });
     } catch (error) {
-      return sendError(res, error, "تعذر جلب سجل تغييرات هوامش البيض");
+      return sendError(
+        res,
+        error,
+        "تعذر جلب سجل تغييرات هوامش البيض",
+      );
     }
   }
 }
