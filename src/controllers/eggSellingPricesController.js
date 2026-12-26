@@ -126,7 +126,14 @@ const getRetailSupplierNames = async (supplierIds) => {
 };
 
 // =====================================================
-// التحقق من هوية المنتج
+// تحديد نوع البيض للمنتج
+//
+// المنتج الأساسي:
+// ExchangeType من CostProducts.
+//
+// المنتج المصنع:
+// نوع البيض من مكونات الوصفة النشطة.
+// يشترط أن تكون جميع المكونات من نوع بيض واحد.
 // =====================================================
 
 const getProductIdentity = async (transaction, productId) => {
@@ -134,19 +141,101 @@ const getProductIdentity = async (transaction, productId) => {
     .input("ProductId", sql.BigInt, productId)
     .query(`
       SELECT TOP (1)
-        Id AS productId,
-        LTRIM(RTRIM(ISNULL(Itemean, ''))) AS itemean,
-        LTRIM(RTRIM(ISNULL(Barcode, ''))) AS barcode,
-        ProductName AS productName,
-        UPPER(LTRIM(RTRIM(ISNULL(ExchangeType, '')))) AS eggType,
-        ProductCategory AS productCategory
-      FROM dbo.CostProducts
-      WHERE Id = @ProductId
-        AND IsActive = 1
-        AND UPPER(LTRIM(RTRIM(ISNULL(ProductCategory, '')))) = 'EGG';
+        cp.Id AS productId,
+        LTRIM(RTRIM(ISNULL(cp.Itemean, ''))) AS itemean,
+        LTRIM(RTRIM(ISNULL(cp.Barcode, ''))) AS barcode,
+        cp.ProductName AS productName,
+        cp.ProductCode AS productCode,
+        cp.ProductCategory AS productCategory,
+
+        CASE
+          WHEN UPPER(
+            LTRIM(RTRIM(ISNULL(cp.ProductCategory, '')))
+          ) = 'EGG'
+            THEN UPPER(
+              LTRIM(RTRIM(ISNULL(cp.ExchangeType, '')))
+            )
+
+          WHEN UPPER(
+            LTRIM(RTRIM(ISNULL(cp.ProductCategory, '')))
+          ) = 'EGG_MANUFACTURED'
+            AND ISNULL(recipeEggType.TypeCount, 0) = 1
+            THEN recipeEggType.EggType
+
+          ELSE NULL
+        END AS eggType
+
+      FROM dbo.CostProducts cp
+
+      OUTER APPLY (
+        SELECT TOP (1)
+          r.Id AS RecipeId
+
+        FROM dbo.ProductRecipes r
+
+        WHERE r.ProductId = cp.Id
+          AND r.IsActive = 1
+
+        ORDER BY
+          r.VersionNumber DESC,
+          r.Id DESC
+      ) activeRecipe
+
+      OUTER APPLY (
+        SELECT
+          MIN(
+            UPPER(
+              LTRIM(RTRIM(ISNULL(component.ExchangeType, '')))
+            )
+          ) AS EggType,
+
+          COUNT(
+            DISTINCT UPPER(
+              LTRIM(RTRIM(ISNULL(component.ExchangeType, '')))
+            )
+          ) AS TypeCount
+
+        FROM dbo.ProductRecipeItems ri
+
+        INNER JOIN dbo.CostProducts component
+          ON component.Id = ri.ComponentProductId
+
+        WHERE ri.RecipeId = activeRecipe.RecipeId
+          AND UPPER(
+            LTRIM(RTRIM(ISNULL(component.ProductCategory, '')))
+          ) = 'EGG'
+          AND LTRIM(
+            RTRIM(ISNULL(component.ExchangeType, ''))
+          ) <> ''
+      ) recipeEggType
+
+      WHERE cp.Id = @ProductId
+        AND cp.IsActive = 1
+        AND UPPER(
+          LTRIM(RTRIM(ISNULL(cp.ProductCategory, '')))
+        ) IN ('EGG', 'EGG_MANUFACTURED')
+
+        AND (
+          UPPER(
+            LTRIM(RTRIM(ISNULL(cp.ProductCategory, '')))
+          ) = 'EGG'
+
+          OR (
+            UPPER(
+              LTRIM(RTRIM(ISNULL(cp.ProductCategory, '')))
+            ) = 'EGG_MANUFACTURED'
+            AND activeRecipe.RecipeId IS NOT NULL
+          )
+        );
     `);
 
-  return result.recordset[0] || null;
+  const product = result.recordset[0] || null;
+
+  if (!product) return null;
+
+  product.eggType = normalizeEggType(product.eggType);
+
+  return product;
 };
 
 // =====================================================
@@ -201,7 +290,7 @@ class EggSellingPricesController {
   }
 
   // ===================================================
-  // المنتجات
+  // المنتجات الأساسية والمصنعة
   // ===================================================
 
   static async getProducts(req, res) {
@@ -216,13 +305,114 @@ class EggSellingPricesController {
           LTRIM(RTRIM(ISNULL(cp.Barcode, ''))) AS barcode,
           cp.ProductName AS productName,
           cp.ProductCategory AS productCategory,
-          UPPER(LTRIM(RTRIM(ISNULL(cp.ExchangeType, '')))) AS eggType,
+
+          CASE
+            WHEN UPPER(
+              LTRIM(RTRIM(ISNULL(cp.ProductCategory, '')))
+            ) = 'EGG'
+              THEN UPPER(
+                LTRIM(RTRIM(ISNULL(cp.ExchangeType, '')))
+              )
+
+            WHEN UPPER(
+              LTRIM(RTRIM(ISNULL(cp.ProductCategory, '')))
+            ) = 'EGG_MANUFACTURED'
+              AND ISNULL(recipeEggType.TypeCount, 0) = 1
+              THEN recipeEggType.EggType
+
+            ELSE NULL
+          END AS eggType,
+
           cp.BaseUnit AS baseUnit,
-          cp.IsActive AS isActive
+          cp.IsActive AS isActive,
+
+          activeRecipe.RecipeId AS recipeId
+
         FROM dbo.CostProducts cp
+
+        OUTER APPLY (
+          SELECT TOP (1)
+            r.Id AS RecipeId
+
+          FROM dbo.ProductRecipes r
+
+          WHERE r.ProductId = cp.Id
+            AND r.IsActive = 1
+
+          ORDER BY
+            r.VersionNumber DESC,
+            r.Id DESC
+        ) activeRecipe
+
+        OUTER APPLY (
+          SELECT
+            MIN(
+              UPPER(
+                LTRIM(RTRIM(ISNULL(component.ExchangeType, '')))
+              )
+            ) AS EggType,
+
+            COUNT(
+              DISTINCT UPPER(
+                LTRIM(RTRIM(ISNULL(component.ExchangeType, '')))
+              )
+            ) AS TypeCount
+
+          FROM dbo.ProductRecipeItems ri
+
+          INNER JOIN dbo.CostProducts component
+            ON component.Id = ri.ComponentProductId
+
+          WHERE ri.RecipeId = activeRecipe.RecipeId
+            AND UPPER(
+              LTRIM(RTRIM(ISNULL(component.ProductCategory, '')))
+            ) = 'EGG'
+            AND LTRIM(
+              RTRIM(ISNULL(component.ExchangeType, ''))
+            ) <> ''
+        ) recipeEggType
+
         WHERE cp.IsActive = 1
-          AND UPPER(LTRIM(RTRIM(ISNULL(cp.ProductCategory, '')))) = 'EGG'
-        ORDER BY cp.ProductName;
+
+          AND UPPER(
+            LTRIM(RTRIM(ISNULL(cp.ProductCategory, '')))
+          ) IN ('EGG', 'EGG_MANUFACTURED')
+
+          AND (
+            -- المنتج الأساسي
+            (
+              UPPER(
+                LTRIM(RTRIM(ISNULL(cp.ProductCategory, '')))
+              ) = 'EGG'
+
+              AND UPPER(
+                LTRIM(RTRIM(ISNULL(cp.ExchangeType, '')))
+              ) IN ('WHITE', 'RED', 'BALADI')
+            )
+
+            OR
+
+            -- المنتج المصنع: يجب أن تكون له وصفة نشطة
+            -- ومكوناتها من نوع بيض واحد فقط
+            (
+              UPPER(
+                LTRIM(RTRIM(ISNULL(cp.ProductCategory, '')))
+              ) = 'EGG_MANUFACTURED'
+
+              AND activeRecipe.RecipeId IS NOT NULL
+              AND ISNULL(recipeEggType.TypeCount, 0) = 1
+              AND recipeEggType.EggType IN ('WHITE', 'RED', 'BALADI')
+            )
+          )
+
+        ORDER BY
+          CASE
+            WHEN UPPER(
+              LTRIM(RTRIM(ISNULL(cp.ProductCategory, '')))
+            ) = 'EGG' THEN 1
+            ELSE 2
+          END,
+          cp.ProductName;
       `);
 
       return res.json({
@@ -236,362 +426,431 @@ class EggSellingPricesController {
 
   // ===================================================
   // حساب تكاليف وأسعار بيع البيض
+  // المنتجات الأساسية فقط
   // ===================================================
 
-  static async getProductCosts(req, res) {
-    try {
-      const pool = await retailPoolPromise;
-      const asOfDate = getDate(req.query.date);
 
-      const result = await pool
-        .request()
-        .input("AsOfDate", sql.Date, asOfDate)
-        .query(`
+static async getProductCosts(req, res) {
+  try {
+    const pool = await retailPoolPromise;
+    const asOfDate = getDate(req.query.date);
+
+    const result = await pool
+      .request()
+      .input("AsOfDate", sql.Date, asOfDate)
+      .query(`
+        SELECT
+          cp.Id AS productId,
+          cp.ProductCode AS productCode,
+          LTRIM(RTRIM(ISNULL(cp.Itemean, ''))) AS itemean,
+          LTRIM(RTRIM(ISNULL(cp.Barcode, ''))) AS barcode,
+          cp.ProductName AS productName,
+          cp.ProductCategory AS productCategory,
+
+          CASE
+            WHEN UPPER(LTRIM(RTRIM(ISNULL(cp.ProductCategory, '')))) = 'EGG'
+              THEN UPPER(LTRIM(RTRIM(ISNULL(cp.ExchangeType, ''))))
+
+            WHEN UPPER(LTRIM(RTRIM(ISNULL(cp.ProductCategory, '')))) = 'EGG_MANUFACTURED'
+              AND recipeEggType.TypeCount = 1
+              THEN recipeEggType.EggType
+
+            ELSE NULL
+          END AS eggType,
+
+          cp.BaseUnit AS baseUnit,
+
+          bestCost.SupplierId AS supplierId,
+          bestCost.ExchangeType AS appliedEggType,
+          bestCost.ExchangeMarketType AS exchangeMarketType,
+          bestCost.ExchangeDate AS exchangeDate,
+          bestCost.MarketPrice AS exchangePrice,
+          bestCost.Factor AS appliedFactor,
+          bestCost.AdditionalAmount AS appliedAdditionalAmount,
+          bestCost.CalculationMethod AS calculationMethod,
+          bestCost.PriceSource AS priceSource,
+
+          CASE
+            WHEN UPPER(LTRIM(RTRIM(ISNULL(cp.ProductCategory, '')))) = 'EGG_MANUFACTURED'
+              THEN manufacturingCost.UnitCost
+            ELSE bestCost.CostPrice
+          END AS highestCost,
+
+          activeRecipe.RecipeId AS recipeId,
+          manufacturingCost.TotalCost AS manufacturingTotalCost,
+          manufacturingCost.UnitCost AS manufacturingUnitCost,
+          manufacturingCost.CreatedAt AS manufacturingCostDate
+
+        FROM dbo.CostProducts cp
+
+        -- أحدث وصفة نشطة للمنتج المصنع
+        OUTER APPLY (
+          SELECT TOP (1)
+            r.Id AS RecipeId,
+            r.OutputQuantity
+
+          FROM dbo.ProductRecipes r
+
+          WHERE r.ProductId = cp.Id
+            AND r.IsActive = 1
+
+          ORDER BY
+            r.VersionNumber DESC,
+            r.Id DESC
+        ) activeRecipe
+
+        -- استخراج نوع البيض من مكونات الوصفة
+        OUTER APPLY (
           SELECT
-            cp.Id AS productId,
-            cp.ProductCode AS productCode,
-            LTRIM(RTRIM(ISNULL(cp.Itemean, ''))) AS itemean,
-            LTRIM(RTRIM(ISNULL(cp.Barcode, ''))) AS barcode,
-            cp.ProductName AS productName,
-            cp.ProductCategory AS productCategory,
-            UPPER(LTRIM(RTRIM(ISNULL(cp.ExchangeType, '')))) AS eggType,
-            cp.BaseUnit AS baseUnit,
+            MIN(
+              UPPER(
+                LTRIM(RTRIM(ISNULL(component.ExchangeType, '')))
+              )
+            ) AS EggType,
 
-            bestCost.SupplierId AS supplierId,
-            bestCost.ExchangeType AS appliedEggType,
-            bestCost.ExchangeMarketType AS exchangeMarketType,
-            bestCost.ExchangeDate AS exchangeDate,
-            bestCost.MarketPrice AS exchangePrice,
-            bestCost.Factor AS appliedFactor,
-            bestCost.AdditionalAmount AS appliedAdditionalAmount,
-            bestCost.CalculationMethod AS calculationMethod,
-            bestCost.PriceSource AS priceSource,
-            bestCost.CostPrice AS highestCost
+            COUNT(
+              DISTINCT UPPER(
+                LTRIM(RTRIM(ISNULL(component.ExchangeType, '')))
+              )
+            ) AS TypeCount
 
-          FROM dbo.CostProducts cp
+          FROM dbo.ProductRecipeItems ri
+
+          INNER JOIN dbo.CostProducts component
+            ON component.Id = ri.ComponentProductId
+
+          WHERE ri.RecipeId = activeRecipe.RecipeId
+            AND UPPER(
+              LTRIM(RTRIM(ISNULL(component.ProductCategory, '')))
+            ) = 'EGG'
+            AND UPPER(
+              LTRIM(RTRIM(ISNULL(component.ExchangeType, '')))
+            ) IN ('WHITE', 'RED', 'BALADI')
+        ) recipeEggType
+
+        -- أحدث تكلفة محفوظة للوصفة النشطة
+        OUTER APPLY (
+          SELECT TOP (1)
+            h.TotalCost,
+            h.UnitCost,
+            h.CreatedAt
+
+          FROM dbo.ProductCostHistory h
+
+          WHERE h.ProductId = cp.Id
+            AND h.RecipeId = activeRecipe.RecipeId
+            AND h.CreatedAt < DATEADD(DAY, 1, @AsOfDate)
+
+          ORDER BY
+            h.CreatedAt DESC,
+            h.Id DESC
+        ) manufacturingCost
+
+        -- حساب تكلفة المنتج الأساسي من الموردين والبورصة
+        OUTER APPLY (
+          SELECT TOP (1)
+            sf.SupplierId,
+            sfp.ExchangeType,
+            sfp.ExchangeMarketType,
+            market.ExchangeDate,
+            market.MarketPrice,
+            selected.Factor,
+            selected.AdditionalAmount,
+            selected.CalculationMethod,
+            selected.PriceSource,
+            selected.CostPrice
+
+          FROM dbo.SupplierFactors sf
+
+          INNER JOIN dbo.SupplierFactorProducts sfp
+            ON sfp.SupplierFactorId = sf.Id
+           AND sfp.ProductId = cp.Id
 
           OUTER APPLY (
             SELECT TOP (1)
-              sf.SupplierId,
-              sfp.ExchangeType,
-              sfp.ExchangeMarketType,
-              market.ExchangeDate,
-              market.MarketPrice,
-              selected.Factor,
-              selected.AdditionalAmount,
-              selected.CalculationMethod,
-              selected.PriceSource,
-              selected.CostPrice
+              h.exchange_date AS ExchangeDate,
+              h.price AS MarketPrice
 
-            FROM dbo.SupplierFactors sf
+            FROM dbo.EggExchangePriceHistory h
 
-            INNER JOIN dbo.SupplierFactorProducts sfp
-              ON sfp.SupplierFactorId = sf.Id
-             AND sfp.ProductId = cp.Id
+            WHERE LOWER(LTRIM(RTRIM(h.egg_type))) =
+                  LOWER(LTRIM(RTRIM(sfp.ExchangeType)))
 
-            OUTER APPLY (
-              SELECT TOP (1)
-                h.exchange_date AS ExchangeDate,
-                h.price AS MarketPrice
+              AND h.exchange_date <= @AsOfDate
 
-              FROM dbo.EggExchangePriceHistory h
-
-              WHERE LOWER(LTRIM(RTRIM(h.egg_type))) =
-                    LOWER(LTRIM(RTRIM(sfp.ExchangeType)))
-
-                AND h.exchange_date <= @AsOfDate
-
-                AND (
-                  (
-                    UPPER(
-                      LTRIM(
-                        RTRIM(
-                          ISNULL(sfp.ExchangeMarketType, '')
-                        )
-                      )
-                    ) = 'DESERT'
-
-                    AND ISNULL(h.is_average, 0) = 0
-
-                    AND LTRIM(
-                      RTRIM(
-                        ISNULL(h.exchange_name_snapshot, N'')
-                      )
-                    ) = N'صحراوي'
-                  )
-
-                  OR
-
-                  (
-                    UPPER(
-                      LTRIM(
-                        RTRIM(
-                          ISNULL(sfp.ExchangeMarketType, '')
-                        )
-                      )
-                    ) = 'AVERAGE'
-
-                    AND ISNULL(h.is_average, 0) = 1
-                  )
-
-                  OR
-
-                  (
-                    UPPER(
-                      LTRIM(
-                        RTRIM(
-                          ISNULL(sfp.ExchangeMarketType, '')
-                        )
-                      )
-                    ) = 'CITRO'
-
-                    AND ISNULL(h.is_average, 0) = 0
-
-                    AND LTRIM(
-                      RTRIM(
-                        ISNULL(h.exchange_name_snapshot, N'')
-                      )
-                    ) = N'سيترو'
-                  )
+              AND (
+                (
+                  UPPER(LTRIM(RTRIM(ISNULL(sfp.ExchangeMarketType, '')))) = 'DESERT'
+                  AND ISNULL(h.is_average, 0) = 0
+                  AND LTRIM(RTRIM(ISNULL(h.exchange_name_snapshot, N''))) = N'صحراوي'
                 )
 
-              ORDER BY
-                h.exchange_date DESC,
-                h.saved_at DESC,
-                h.id DESC
-            ) market
+                OR
 
-            CROSS APPLY (
-              SELECT TOP (1)
-                candidates.Factor,
-                candidates.AdditionalAmount,
+                (
+                  UPPER(LTRIM(RTRIM(ISNULL(sfp.ExchangeMarketType, '')))) = 'AVERAGE'
+                  AND ISNULL(h.is_average, 0) = 1
+                )
 
-                CASE
-                  WHEN ISNULL(
-                    sfp.CalculationMethod,
-                    'AMOUNT_THEN_FACTOR'
-                  ) = 'FACTOR_THEN_AMOUNT'
-                    THEN 'FACTOR_THEN_AMOUNT'
-                  ELSE 'AMOUNT_THEN_FACTOR'
-                END AS CalculationMethod,
+                OR
 
-                candidates.PriceSource,
-
-                CAST(
-                  ROUND(
-                    CASE
-                      WHEN ISNULL(
-                        sfp.CalculationMethod,
-                        'AMOUNT_THEN_FACTOR'
-                      ) = 'FACTOR_THEN_AMOUNT'
-
-                        THEN
-                          market.MarketPrice * candidates.Factor
-                          + candidates.AdditionalAmount
-
-                      ELSE
-                        (
-                          market.MarketPrice
-                          + candidates.AdditionalAmount
-                        ) * candidates.Factor
-                    END,
-                    4
-                  ) AS DECIMAL(18,4)
-                ) AS CostPrice
-
-              FROM (
-                SELECT
-                  sfp.BaseFactor AS Factor,
-                  ISNULL(sfp.BaseAdditionalAmount, 0) AS AdditionalAmount,
-                  N'المعامل الأساسي' AS PriceSource
-
-                UNION ALL
-
-                SELECT
-                  sfb.Factor,
-                  ISNULL(sfb.AdditionalAmount, 0),
-                  CONCAT(N'فرع رقم ', sfb.BranchId)
-
-                FROM dbo.SupplierFactorBranchOverrides sfb
-
-                WHERE sfb.SupplierFactorProductId = sfp.Id
-              ) candidates
-
-              WHERE market.MarketPrice > 0
-                AND candidates.Factor > 0
-
-              ORDER BY
-                CASE
-                  WHEN ISNULL(
-                    sfp.CalculationMethod,
-                    'AMOUNT_THEN_FACTOR'
-                  ) = 'FACTOR_THEN_AMOUNT'
-
-                    THEN
-                      market.MarketPrice * candidates.Factor
-                      + candidates.AdditionalAmount
-
-                  ELSE
-                    (
-                      market.MarketPrice
-                      + candidates.AdditionalAmount
-                    ) * candidates.Factor
-                END DESC
-            ) selected
-
-            WHERE sf.StartDate <= @AsOfDate
-              AND (
-                sf.EndDate IS NULL
-                OR sf.EndDate >= @AsOfDate
+                (
+                  UPPER(LTRIM(RTRIM(ISNULL(sfp.ExchangeMarketType, '')))) = 'CITRO'
+                  AND ISNULL(h.is_average, 0) = 0
+                  AND LTRIM(RTRIM(ISNULL(h.exchange_name_snapshot, N''))) = N'سيترو'
+                )
               )
 
             ORDER BY
-              selected.CostPrice DESC,
-              sf.StartDate DESC,
-              sf.Id DESC,
-              sfp.Id DESC
-          ) bestCost
+              h.exchange_date DESC,
+              h.saved_at DESC,
+              h.id DESC
+          ) market
 
-          WHERE cp.IsActive = 1
-            AND UPPER(
-              LTRIM(
-                RTRIM(
-                  ISNULL(cp.ProductCategory, '')
-                )
+          CROSS APPLY (
+            SELECT TOP (1)
+              candidates.Factor,
+              candidates.AdditionalAmount,
+
+              CASE
+                WHEN ISNULL(sfp.CalculationMethod, 'AMOUNT_THEN_FACTOR') = 'FACTOR_THEN_AMOUNT'
+                  THEN 'FACTOR_THEN_AMOUNT'
+                ELSE 'AMOUNT_THEN_FACTOR'
+              END AS CalculationMethod,
+
+              candidates.PriceSource,
+
+              CAST(
+                ROUND(
+                  CASE
+                    WHEN ISNULL(sfp.CalculationMethod, 'AMOUNT_THEN_FACTOR') = 'FACTOR_THEN_AMOUNT'
+                      THEN market.MarketPrice * candidates.Factor
+                           + candidates.AdditionalAmount
+                    ELSE
+                      (market.MarketPrice + candidates.AdditionalAmount)
+                      * candidates.Factor
+                  END,
+                  4
+                ) AS DECIMAL(18,4)
+              ) AS CostPrice
+
+            FROM (
+              SELECT
+                sfp.BaseFactor AS Factor,
+                ISNULL(sfp.BaseAdditionalAmount, 0) AS AdditionalAmount,
+                N'المعامل الأساسي' AS PriceSource
+
+              UNION ALL
+
+              SELECT
+                sfb.Factor,
+                ISNULL(sfb.AdditionalAmount, 0),
+                CONCAT(N'فرع رقم ', sfb.BranchId)
+
+              FROM dbo.SupplierFactorBranchOverrides sfb
+
+              WHERE sfb.SupplierFactorProductId = sfp.Id
+            ) candidates
+
+            WHERE market.MarketPrice > 0
+              AND candidates.Factor > 0
+
+            ORDER BY
+              CASE
+                WHEN ISNULL(sfp.CalculationMethod, 'AMOUNT_THEN_FACTOR') = 'FACTOR_THEN_AMOUNT'
+                  THEN market.MarketPrice * candidates.Factor
+                       + candidates.AdditionalAmount
+                ELSE
+                  (market.MarketPrice + candidates.AdditionalAmount)
+                  * candidates.Factor
+              END DESC
+          ) selected
+
+          WHERE sf.StartDate <= @AsOfDate
+            AND (
+              sf.EndDate IS NULL
+              OR sf.EndDate >= @AsOfDate
+            )
+
+          ORDER BY
+            selected.CostPrice DESC,
+            sf.StartDate DESC,
+            sf.Id DESC,
+            sfp.Id DESC
+        ) bestCost
+
+        WHERE cp.IsActive = 1
+
+          AND UPPER(
+            LTRIM(RTRIM(ISNULL(cp.ProductCategory, '')))
+          ) IN ('EGG', 'EGG_MANUFACTURED')
+
+          AND (
+            -- المنتج الأساسي
+            (
+              UPPER(LTRIM(RTRIM(ISNULL(cp.ProductCategory, '')))) = 'EGG'
+              AND UPPER(LTRIM(RTRIM(ISNULL(cp.ExchangeType, ''))))
+                  IN ('WHITE', 'RED', 'BALADI')
+            )
+
+            OR
+
+            -- المنتج المصنع: وصفة نشطة ونوع بيض واحد وتكلفة محفوظة
+            (
+              UPPER(LTRIM(RTRIM(ISNULL(cp.ProductCategory, '')))) = 'EGG_MANUFACTURED'
+              AND activeRecipe.RecipeId IS NOT NULL
+              AND recipeEggType.TypeCount = 1
+              AND recipeEggType.EggType IN ('WHITE', 'RED', 'BALADI')
+              AND manufacturingCost.UnitCost IS NOT NULL
+            )
+          )
+
+        ORDER BY
+          CASE
+            WHEN UPPER(LTRIM(RTRIM(ISNULL(cp.ProductCategory, '')))) = 'EGG'
+              THEN 1
+            ELSE 2
+          END,
+          cp.ProductName;
+      `);
+
+    // أسماء الموردين من قاعدة Retail
+    const supplierIds = result.recordset
+      .map((row) => row.supplierId)
+      .filter((id) => id !== null);
+
+    const supplierNames = await getRetailSupplierNames(supplierIds);
+
+    // هوامش الربح الفعالة
+    const marginsMap = await getActiveMarginsMap(pool);
+
+    // تجهيز المنتجات وأسعار البيع
+    const products = result.recordset.map((row) => {
+      const key = `${row.itemean}|${row.barcode}|${row.eggType}`;
+      const margins = marginsMap.get(key) || {};
+
+      const cost =
+        row.highestCost === null
+          ? null
+          : Number(row.highestCost);
+
+      const isManufactured =
+        String(row.productCategory || "").trim().toUpperCase() ===
+        "EGG_MANUFACTURED";
+
+      const supplier =
+        row.supplierId == null
+          ? null
+          : supplierNames.get(Number(row.supplierId));
+
+      const sellingPrices = {};
+
+      const categoryData = SELLING_CATEGORIES.map((category) => {
+        const margin = margins[category] || null;
+
+        const hasMargin = margin !== null;
+        const hasCost = cost !== null;
+
+        const profitMargin = hasMargin
+          ? Number(margin.profitMargin)
+          : null;
+
+        const additionalAmount = hasMargin
+          ? Number(margin.additionalAmount || 0)
+          : null;
+
+        const sellingPrice =
+          hasCost && hasMargin
+            ? Math.round(
+                cost * (1 + profitMargin / 100) +
+                additionalAmount,
               )
-            ) = 'EGG'
-
-          ORDER BY cp.ProductName;
-        `);
-
-      // =================================================
-      // أسماء الموردين من قاعدة Retail
-      // =================================================
-
-      const supplierIds = result.recordset
-        .map((row) => row.supplierId)
-        .filter((id) => id !== null);
-
-      const supplierNames = await getRetailSupplierNames(supplierIds);
-
-      // =================================================
-      // هوامش الربح الفعالة من قاعدة Retail
-      // =================================================
-
-      const marginsMap = await getActiveMarginsMap(pool);
-
-      // =================================================
-      // تجهيز المنتجات وأسعار البيع
-      // =================================================
-
-      const products = result.recordset.map((row) => {
-        const key = `${row.itemean}|${row.barcode}|${row.eggType}`;
-
-        const margins = marginsMap.get(key) || {};
-
-        const cost =
-          row.highestCost === null
-            ? null
-            : Number(row.highestCost);
-
-        const supplier =
-          row.supplierId == null
-            ? null
-            : supplierNames.get(Number(row.supplierId));
-
-        const sellingPrices = {};
-
-        const categoryData = SELLING_CATEGORIES.map((category) => {
-          const margin = margins[category] || null;
-
-          const hasMargin = margin !== null;
-          const hasCost = cost !== null;
-
-          const profitMargin = hasMargin
-            ? Number(margin.profitMargin)
             : null;
 
-          const additionalAmount = hasMargin
-            ? Number(margin.additionalAmount || 0)
-            : null;
-
-          const sellingPrice =
-            hasCost && hasMargin
-              ? Math.round(
-                  cost * (1 + profitMargin / 100) +
-                  additionalAmount,
-                )
-              : null;
-
-          sellingPrices[category] = sellingPrice;
-
-          return {
-            category,
-            marginId: margin?.id ?? null,
-            profitMargin,
-            additionalAmount,
-            sellingPrice,
-            profit:
-              sellingPrice === null
-                ? null
-                : sellingPrice - cost,
-            createdAt: margin?.createdAt ?? null,
-          };
-        });
+        sellingPrices[category] = sellingPrice;
 
         return {
-          ...row,
-
-          highestCost: cost,
-
-          highestSupplier: supplier
-            ? {
-                supplierId: Number(row.supplierId),
-                supplierName: supplier.supplierName,
-                supplierEnglishName: supplier.supplierEnglishName,
-
-                exchangePrice:
-                  row.exchangePrice === null
-                    ? null
-                    : Number(row.exchangePrice),
-
-                factor:
-                  row.appliedFactor === null
-                    ? null
-                    : Number(row.appliedFactor),
-
-                additionalAmount: Number(
-                  row.appliedAdditionalAmount || 0,
-                ),
-
-                cost,
-
-                priceSource: row.priceSource,
-
-                exchangeDate: row.exchangeDate,
-              }
-            : null,
-
-          margins,
-          sellingPrices,
-          categoryData,
+          category,
+          marginId: margin?.id ?? null,
+          profitMargin,
+          additionalAmount,
+          sellingPrice,
+          profit:
+            sellingPrice === null
+              ? null
+              : sellingPrice - cost,
+          createdAt: margin?.createdAt ?? null,
         };
       });
 
-      return res.json({
-        success: true,
-        date: asOfDate,
-        categories: SELLING_CATEGORIES,
-        products,
-      });
-    } catch (error) {
-      return sendError(
-        res,
-        error,
-        "تعذر حساب تكاليف وأسعار بيع البيض",
-      );
-    }
+      return {
+        ...row,
+
+        highestCost: cost,
+
+        highestSupplier: supplier
+          ? {
+              supplierId: Number(row.supplierId),
+              supplierName: supplier.supplierName,
+              supplierEnglishName: supplier.supplierEnglishName,
+
+              exchangePrice:
+                row.exchangePrice === null
+                  ? null
+                  : Number(row.exchangePrice),
+
+              factor:
+                row.appliedFactor === null
+                  ? null
+                  : Number(row.appliedFactor),
+
+              additionalAmount: Number(
+                row.appliedAdditionalAmount || 0,
+              ),
+
+              cost,
+
+              priceSource: row.priceSource,
+              exchangeDate: row.exchangeDate,
+            }
+          : null,
+
+        // بيانات تكلفة التصنيع للمنتجات المصنعة
+        manufacturingCost: isManufactured
+          ? {
+              totalCost:
+                row.manufacturingTotalCost === null
+                  ? null
+                  : Number(row.manufacturingTotalCost),
+              unitCost:
+                row.manufacturingUnitCost === null
+                  ? null
+                  : Number(row.manufacturingUnitCost),
+              costDate: row.manufacturingCostDate,
+              recipeId: row.recipeId,
+            }
+          : null,
+
+        margins,
+        sellingPrices,
+        categoryData,
+      };
+    });
+
+    return res.json({
+      success: true,
+      date: asOfDate,
+      categories: SELLING_CATEGORIES,
+      products,
+    });
+  } catch (error) {
+    return sendError(
+      res,
+      error,
+      "تعذر حساب تكاليف وأسعار بيع البيض",
+    );
   }
+}
 
   // ===================================================
   // هوامش الربح الفعالة
@@ -630,6 +889,7 @@ class EggSellingPricesController {
           cp.Id AS productId,
           cp.ProductName AS productName,
           cp.ProductCode AS productCode,
+          cp.ProductCategory AS productCategory,
           m.Iteamean AS itemean,
           m.Barcode AS barcode,
           m.EggType AS eggType,
@@ -646,7 +906,8 @@ class EggSellingPricesController {
           SELECT TOP (1)
             c.Id,
             c.ProductName,
-            c.ProductCode
+            c.ProductCode,
+            c.ProductCategory
 
           FROM dbo.CostProducts c
 
@@ -658,10 +919,16 @@ class EggSellingPricesController {
                   ISNULL(c.ProductCategory, '')
                 )
               )
-            ) = 'EGG'
+            ) IN ('EGG', 'EGG_MANUFACTURED')
 
           ORDER BY
             c.IsActive DESC,
+            CASE
+              WHEN UPPER(
+                LTRIM(RTRIM(ISNULL(c.ProductCategory, '')))
+              ) = 'EGG_MANUFACTURED' THEN 1
+              ELSE 2
+            END,
             c.Id DESC
         ) cp
 
@@ -759,7 +1026,7 @@ class EggSellingPricesController {
 
       if (!product) {
         throw new Error(
-          "المنتج غير موجود أو غير نشط أو ليس ضمن تصنيف البيض.",
+          "المنتج غير موجود أو غير نشط أو لا يحتوي على وصفة بيض صالحة.",
         );
       }
 
@@ -769,13 +1036,15 @@ class EggSellingPricesController {
         );
       }
 
+      // نوع المنتج الأساسي من ExchangeType.
+      // نوع المنتج المصنع من مكونات الوصفة النشطة.
       const eggType = normalizeEggType(
-        req.body?.eggType || product.eggType,
+        product.eggType || req.body?.eggType,
       );
 
       if (!eggType) {
         throw new Error(
-          "نوع البيض غير محدد. حدد نوع البيض من منظومة تصنيف المنتجات أولاً.",
+          "تعذر تحديد نوع البيض. تأكد من أن مكونات الوصفة النشطة تتبع نوع بيض واحدًا فقط.",
         );
       }
 
@@ -806,6 +1075,7 @@ class EggSellingPricesController {
           .input("UserCode", sql.Int, createdBy);
 
         // تعطيل الإصدار السابق مع الاحتفاظ به في التاريخ
+
         await request.query(`
           DECLARE @ClosedMargins TABLE
           (
@@ -938,6 +1208,7 @@ class EggSellingPricesController {
       }
 
       // تسجيل إنشاء كل إصدار جديد في سجل التاريخ
+
       for (const row of inserted.filter(Boolean)) {
         await new sql.Request(transaction)
           .input("MarginId", sql.BigInt, row.id)
@@ -1335,7 +1606,8 @@ class EggSellingPricesController {
 
           cp.Id AS productId,
           cp.ProductName AS productName,
-          cp.ProductCode AS productCode
+          cp.ProductCode AS productCode,
+          cp.ProductCategory AS productCategory
 
         FROM dbo.EggProfitMarginsHistory h
 
@@ -1343,12 +1615,20 @@ class EggSellingPricesController {
           SELECT TOP (1)
             c.Id,
             c.ProductName,
-            c.ProductCode
+            c.ProductCode,
+            c.ProductCategory
 
           FROM dbo.CostProducts c
 
           WHERE LTRIM(RTRIM(ISNULL(c.Itemean, ''))) = h.Iteamean
             AND LTRIM(RTRIM(ISNULL(c.Barcode, ''))) = h.Barcode
+            AND UPPER(
+              LTRIM(
+                RTRIM(
+                  ISNULL(c.ProductCategory, '')
+                )
+              )
+            ) IN ('EGG', 'EGG_MANUFACTURED')
 
           ORDER BY
             c.IsActive DESC,
