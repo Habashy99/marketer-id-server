@@ -1,3 +1,4 @@
+
 import { retailPoolPromise, sql } from "../config/db.js";
 
 const SELLING_CATEGORIES = [
@@ -70,7 +71,8 @@ const fishProfitMarginsController = {
 
       const itemResult = await retailPool
         .request()
-        .input("itemean", sql.VarChar(13), itemean).query(`
+        .input("itemean", sql.VarChar(13), itemean)
+        .query(`
           SELECT TOP (1)
             LTRIM(RTRIM(a_name)) AS ItemName
           FROM dbo.sys_item
@@ -81,7 +83,8 @@ const fishProfitMarginsController = {
 
       const barcodeResult = await retailPool
         .request()
-        .input("itemean", sql.VarChar(13), itemean).query(`
+        .input("itemean", sql.VarChar(13), itemean)
+        .query(`
           SELECT DISTINCT
             LTRIM(RTRIM(iu.itemean)) AS Iteamean,
             LTRIM(RTRIM(iu.barcode)) AS Barcode,
@@ -128,7 +131,8 @@ const fishProfitMarginsController = {
 
       const mappingResult = await retailPool
         .request()
-        .input("itemean", sql.VarChar(13), itemean).query(`
+        .input("itemean", sql.VarChar(13), itemean)
+        .query(`
           SELECT
             LTRIM(RTRIM(g.FullBarcode)) AS FullBarcode,
             LTRIM(RTRIM(i.FilletBarcode)) AS FilletBarcode
@@ -154,51 +158,52 @@ const fishProfitMarginsController = {
 
       const batchResult = await retailPool
         .request()
-        .input("itemean", sql.VarChar(13), itemean).query(`
-    ;WITH LatestCosts AS (
-      SELECT
-        b.Id AS BatchId,
-        LTRIM(RTRIM(b.Iteamean)) AS Iteamean,
-        ft.Code AS FishTypeCode,
-        LTRIM(RTRIM(bi.Barcode)) AS Barcode,
-        bi.CostNumber,
-        bi.OldCostPrice,
-        bi.NewCostPrice,
-        bi.SelectionType,
-        bi.Notes,
+        .input("itemean", sql.VarChar(13), itemean)
+        .query(`
+          ;WITH LatestCosts AS (
+            SELECT
+              b.Id AS BatchId,
+              LTRIM(RTRIM(b.Iteamean)) AS Iteamean,
+              ft.Code AS FishTypeCode,
+              LTRIM(RTRIM(bi.Barcode)) AS Barcode,
+              bi.CostNumber,
+              bi.OldCostPrice,
+              bi.NewCostPrice,
+              bi.SelectionType,
+              bi.Notes,
 
-        ROW_NUMBER() OVER (
-          PARTITION BY LTRIM(RTRIM(bi.Barcode))
-          ORDER BY
-            b.Id DESC,
-            bi.Id DESC
-        ) AS RowNumber
+              ROW_NUMBER() OVER (
+                PARTITION BY LTRIM(RTRIM(bi.Barcode))
+                ORDER BY
+                  b.Id DESC,
+                  bi.Id DESC
+              ) AS RowNumber
 
-      FROM dbo.FishCostBatches AS b
+            FROM dbo.FishCostBatches AS b
 
-      INNER JOIN dbo.FishTypes AS ft
-        ON ft.Id = b.FishTypeId
+            INNER JOIN dbo.FishTypes AS ft
+              ON ft.Id = b.FishTypeId
 
-      INNER JOIN dbo.FishCostBatchItems AS bi
-        ON bi.BatchId = b.Id
+            INNER JOIN dbo.FishCostBatchItems AS bi
+              ON bi.BatchId = b.Id
 
-      WHERE LTRIM(RTRIM(b.Iteamean)) = @itemean
-    )
+            WHERE LTRIM(RTRIM(b.Iteamean)) = @itemean
+          )
 
-    SELECT
-      BatchId,
-      Iteamean,
-      FishTypeCode,
-      Barcode,
-      CostNumber,
-      OldCostPrice,
-      NewCostPrice,
-      SelectionType,
-      Notes
+          SELECT
+            BatchId,
+            Iteamean,
+            FishTypeCode,
+            Barcode,
+            CostNumber,
+            OldCostPrice,
+            NewCostPrice,
+            SelectionType,
+            Notes
 
-    FROM LatestCosts
-    WHERE RowNumber = 1;
-  `);
+          FROM LatestCosts
+          WHERE RowNumber = 1;
+        `);
 
       const latestBatchCosts = new Map();
 
@@ -208,7 +213,8 @@ const fishProfitMarginsController = {
 
       const retailCostResult = await retailPool
         .request()
-        .input("itemean", sql.VarChar(13), itemean).query(`
+        .input("itemean", sql.VarChar(13), itemean)
+        .query(`
           SELECT
             LTRIM(RTRIM(iu.barcode)) AS Barcode,
             iu.costprice AS CostPrice,
@@ -287,13 +293,13 @@ const fishProfitMarginsController = {
   },
 
   // ------------------------------------------------------------
-  // تحميل هوامش الربح المحفوظة حسب الكارتة والباركود
+  // تحميل أحدث هامش ربح محفوظ لكل باركود وفئة بيع
+  // السجلات القديمة تظل محفوظة في قاعدة البيانات
   // ------------------------------------------------------------
 
   getMargins: async (req, res) => {
     try {
       const itemean = cleanText(req.params.itemean);
-
       const fishTypeCode = cleanText(req.query.fishTypeCode || "normal");
 
       if (!/^\d{1,13}$/.test(itemean)) {
@@ -308,28 +314,57 @@ const fishProfitMarginsController = {
       const result = await pool
         .request()
         .input("itemean", sql.VarChar(13), itemean)
-        .input("fishTypeCode", sql.VarChar(50), fishTypeCode).query(`
+        .input("fishTypeCode", sql.VarChar(50), fishTypeCode)
+        .query(`
+          ;WITH LatestMargins AS (
+            SELECT
+              m.Id,
+              m.Iteamean,
+              m.Barcode,
+              ft.Code AS FishTypeCode,
+              m.SellingCategory,
+              m.MarginPercentage,
+              m.AdditionalAmount,
+              ISNULL(m.RoundingType, '5') AS RoundingType,
+              m.EnteredByCode,
+              m.CreatedAt,
+
+              ROW_NUMBER() OVER (
+                PARTITION BY
+                  m.Iteamean,
+                  m.Barcode,
+                  m.SellingCategory,
+                  m.FishTypeId
+                ORDER BY
+                  m.CreatedAt DESC,
+                  m.Id DESC
+              ) AS RowNumber
+
+            FROM dbo.FishProfitMargins AS m
+
+            INNER JOIN dbo.FishTypes AS ft
+              ON ft.Id = m.FishTypeId
+
+            WHERE m.Iteamean = @itemean
+              AND ft.Code = @fishTypeCode
+          )
+
           SELECT
-            m.Id,
-            m.Iteamean,
-            m.Barcode,
-            ft.Code AS FishTypeCode,
-            m.SellingCategory,
-            m.MarginPercentage,
-            m.AdditionalAmount,
-            ISNULL(m.RoundingType, '5') AS RoundingType,
-            m.EnteredByCode,
-            m.CreatedAt
+            Id,
+            Iteamean,
+            Barcode,
+            FishTypeCode,
+            SellingCategory,
+            MarginPercentage,
+            AdditionalAmount,
+            RoundingType,
+            EnteredByCode,
+            CreatedAt
 
-          FROM dbo.FishProfitMargins AS m
+          FROM LatestMargins
+          WHERE RowNumber = 1
 
-          INNER JOIN dbo.FishTypes AS ft
-            ON ft.Id = m.FishTypeId
-
-          WHERE m.Iteamean = @itemean
-            AND ft.Code = @fishTypeCode
-
-          ORDER BY m.Barcode, m.SellingCategory;
+          ORDER BY Barcode, SellingCategory;
         `);
 
       return res.json({
@@ -377,6 +412,7 @@ const fishProfitMarginsController = {
       }
 
       const pool = await retailPoolPromise;
+
       const request = pool
         .request()
         .input("fishTypeCode", sql.VarChar(50), fishTypeCode);
@@ -395,7 +431,7 @@ const fishProfitMarginsController = {
 
         request.input("fromMargin", sql.Decimal(9, 4), Number(fromMargin));
 
-        whereCondition = "AND m.MarginPercentage = @fromMargin";
+        whereCondition = "AND LatestMargins.MarginPercentage = @fromMargin";
       }
 
       if (operation === "additional") {
@@ -410,40 +446,75 @@ const fishProfitMarginsController = {
 
         request.input("category", sql.NVarChar(100), category);
 
-        whereCondition = "AND m.SellingCategory = @category";
+        whereCondition = "AND LatestMargins.SellingCategory = @category";
       }
 
       const result = await request.query(`
+        ;WITH RankedMargins AS (
+          SELECT
+            m.Id,
+            LTRIM(RTRIM(m.Iteamean)) AS Iteamean,
+            LTRIM(RTRIM(m.Barcode)) AS Barcode,
+            m.FishTypeId,
+            m.SellingCategory,
+            m.MarginPercentage,
+            m.AdditionalAmount,
+            ISNULL(m.RoundingType, '5') AS RoundingType,
+            m.EnteredByCode,
+            m.CreatedAt,
+
+            ROW_NUMBER() OVER (
+              PARTITION BY
+                m.Iteamean,
+                m.Barcode,
+                m.SellingCategory,
+                m.FishTypeId
+              ORDER BY
+                m.CreatedAt DESC,
+                m.Id DESC
+            ) AS RowNumber
+
+          FROM dbo.FishProfitMargins AS m
+
+          INNER JOIN dbo.FishTypes AS ft
+            ON ft.Id = m.FishTypeId
+
+          WHERE ft.Code = @fishTypeCode
+        ),
+
+        LatestMargins AS (
+          SELECT *
+          FROM RankedMargins
+          WHERE RowNumber = 1
+        )
+
         SELECT
-          m.Id,
-          LTRIM(RTRIM(m.Iteamean)) AS Iteamean,
+          LatestMargins.Id,
+          LatestMargins.Iteamean,
           ISNULL(item.ItemName, N'بدون اسم') AS ItemName,
-          LTRIM(RTRIM(m.Barcode)) AS Barcode,
-          m.SellingCategory,
-          m.MarginPercentage,
-          m.AdditionalAmount,
-          ISNULL(m.RoundingType, '5') AS RoundingType
+          LatestMargins.Barcode,
+          LatestMargins.SellingCategory,
+          LatestMargins.MarginPercentage,
+          LatestMargins.AdditionalAmount,
+          LatestMargins.RoundingType
 
-        FROM dbo.FishProfitMargins AS m
-
-        INNER JOIN dbo.FishTypes AS ft
-          ON ft.Id = m.FishTypeId
+        FROM LatestMargins
 
         OUTER APPLY (
           SELECT TOP (1)
             LTRIM(RTRIM(si.a_name)) AS ItemName
           FROM dbo.sys_item AS si
           WHERE LTRIM(RTRIM(si.itemean)) =
-                LTRIM(RTRIM(m.Iteamean))
+                LatestMargins.Iteamean
         ) AS item
 
-        WHERE ft.Code = @fishTypeCode
+        WHERE 1 = 1
           ${whereCondition}
 
         ORDER BY
-          m.Iteamean,
-          m.Barcode,
-          m.SellingCategory;
+          LatestMargins.Iteamean,
+          LatestMargins.Barcode,
+          LatestMargins.SellingCategory;
       `);
 
       const rows = result.recordset ?? [];
@@ -494,7 +565,7 @@ const fishProfitMarginsController = {
   },
 
   // ------------------------------------------------------------
-  // تنفيذ التعديلات الجماعية
+  // تنفيذ التعديلات الجماعية بإضافة سجلات تاريخية جديدة
   //
   // تعديل الهامش:
   // {
@@ -517,11 +588,19 @@ const fishProfitMarginsController = {
     try {
       const operation = cleanText(req.body?.operation);
       const fishTypeCode = cleanText(req.body?.fishTypeCode || "normal");
+      const enteredByCode = getEnteredByCode(req);
 
       if (!["margin", "additional"].includes(operation)) {
         return res.status(400).json({
           success: false,
           message: "نوع التعديل غير صحيح.",
+        });
+      }
+
+      if (!enteredByCode) {
+        return res.status(401).json({
+          success: false,
+          message: "لم أتمكن من تحديد كود المستخدم.",
         });
       }
 
@@ -569,27 +648,62 @@ const fishProfitMarginsController = {
       }
 
       const pool = await retailPoolPromise;
-      transaction = new sql.Transaction(pool);
 
+      transaction = new sql.Transaction(pool);
       await transaction.begin();
 
-      const request = new sql.Request(transaction).input(
-        "fishTypeCode",
-        sql.VarChar(50),
-        fishTypeCode,
-      );
+      const request = new sql.Request(transaction)
+        .input("fishTypeCode", sql.VarChar(50), fishTypeCode)
+        .input("enteredByCode", sql.NVarChar(50), enteredByCode);
 
-      let updateQuery = "";
+      let insertQuery = "";
 
       if (operation === "margin") {
         request
           .input("fromMargin", sql.Decimal(9, 4), Number(req.body.fromMargin))
           .input("toMargin", sql.Decimal(9, 4), Number(req.body.toMargin));
 
-        updateQuery = `
-          UPDATE m
-          SET
-            m.MarginPercentage = @toMargin
+        insertQuery = `
+          ;WITH RankedMargins AS (
+            SELECT
+              m.Iteamean,
+              m.Barcode,
+              m.FishTypeId,
+              m.SellingCategory,
+              m.MarginPercentage,
+              m.AdditionalAmount,
+              ISNULL(m.RoundingType, '5') AS RoundingType,
+
+              ROW_NUMBER() OVER (
+                PARTITION BY
+                  m.Iteamean,
+                  m.Barcode,
+                  m.SellingCategory,
+                  m.FishTypeId
+                ORDER BY
+                  m.CreatedAt DESC,
+                  m.Id DESC
+              ) AS RowNumber
+
+            FROM dbo.FishProfitMargins AS m
+
+            INNER JOIN dbo.FishTypes AS ft
+              ON ft.Id = m.FishTypeId
+
+            WHERE ft.Code = @fishTypeCode
+          )
+
+          INSERT INTO dbo.FishProfitMargins (
+            Iteamean,
+            Barcode,
+            FishTypeId,
+            SellingCategory,
+            MarginPercentage,
+            AdditionalAmount,
+            RoundingType,
+            EnteredByCode,
+            CreatedAt
+          )
 
           OUTPUT
             inserted.Iteamean,
@@ -599,13 +713,21 @@ const fishProfitMarginsController = {
             Barcode
           )
 
-          FROM dbo.FishProfitMargins AS m
+          SELECT
+            Iteamean,
+            Barcode,
+            FishTypeId,
+            SellingCategory,
+            @toMargin,
+            AdditionalAmount,
+            RoundingType,
+            @enteredByCode,
+            SYSDATETIME()
 
-          INNER JOIN dbo.FishTypes AS ft
-            ON ft.Id = m.FishTypeId
+          FROM RankedMargins
 
-          WHERE ft.Code = @fishTypeCode
-            AND m.MarginPercentage = @fromMargin;
+          WHERE RowNumber = 1
+            AND MarginPercentage = @fromMargin;
         `;
       }
 
@@ -614,10 +736,48 @@ const fishProfitMarginsController = {
           .input("category", sql.NVarChar(100), cleanText(req.body.category))
           .input("newAmount", sql.Decimal(18, 3), Number(req.body.newAmount));
 
-        updateQuery = `
-          UPDATE m
-          SET
-            m.AdditionalAmount = @newAmount
+        insertQuery = `
+          ;WITH RankedMargins AS (
+            SELECT
+              m.Iteamean,
+              m.Barcode,
+              m.FishTypeId,
+              m.SellingCategory,
+              m.MarginPercentage,
+              m.AdditionalAmount,
+              ISNULL(m.RoundingType, '5') AS RoundingType,
+
+              ROW_NUMBER() OVER (
+                PARTITION BY
+                  m.Iteamean,
+                  m.Barcode,
+                  m.SellingCategory,
+                  m.FishTypeId
+                ORDER BY
+                  m.CreatedAt DESC,
+                  m.Id DESC
+              ) AS RowNumber
+
+            FROM dbo.FishProfitMargins AS m
+
+            INNER JOIN dbo.FishTypes AS ft
+              ON ft.Id = m.FishTypeId
+
+            WHERE ft.Code = @fishTypeCode
+              AND m.SellingCategory = @category
+          )
+
+          INSERT INTO dbo.FishProfitMargins (
+            Iteamean,
+            Barcode,
+            FishTypeId,
+            SellingCategory,
+            MarginPercentage,
+            AdditionalAmount,
+            RoundingType,
+            EnteredByCode,
+            CreatedAt
+          )
 
           OUTPUT
             inserted.Iteamean,
@@ -627,13 +787,20 @@ const fishProfitMarginsController = {
             Barcode
           )
 
-          FROM dbo.FishProfitMargins AS m
+          SELECT
+            Iteamean,
+            Barcode,
+            FishTypeId,
+            SellingCategory,
+            MarginPercentage,
+            @newAmount,
+            RoundingType,
+            @enteredByCode,
+            SYSDATETIME()
 
-          INNER JOIN dbo.FishTypes AS ft
-            ON ft.Id = m.FishTypeId
+          FROM RankedMargins
 
-          WHERE ft.Code = @fishTypeCode
-            AND m.SellingCategory = @category;
+          WHERE RowNumber = 1;
         `;
       }
 
@@ -643,7 +810,7 @@ const fishProfitMarginsController = {
           Barcode VARCHAR(50)
         );
 
-        ${updateQuery}
+        ${insertQuery}
 
         SELECT
           COUNT(*) AS UpdatedRowsCount,
@@ -660,8 +827,8 @@ const fishProfitMarginsController = {
 
       const message =
         operation === "margin"
-          ? `تم تعديل هامش الربح من ${Number(req.body.fromMargin)}% إلى ${Number(req.body.toMargin)}% بنجاح.`
-          : `تم تعديل المبلغ الإضافي لفئة ${cleanText(req.body.category)} إلى ${Number(req.body.newAmount)} بنجاح.`;
+          ? `تم تسجيل هامش ربح جديد من ${Number(req.body.fromMargin)}% إلى ${Number(req.body.toMargin)}% بنجاح.`
+          : `تم تسجيل مبلغ إضافي جديد لفئة ${cleanText(req.body.category)} بقيمة ${Number(req.body.newAmount)} بنجاح.`;
 
       return res.json({
         success: true,
@@ -700,15 +867,13 @@ const fishProfitMarginsController = {
 
   // ------------------------------------------------------------
   // حفظ هوامش الربح لكل باركود مفتوح للبيع ولكل فئة
+  // كل عملية حفظ تضيف سجلات جديدة ولا تعدل السجلات السابقة
   // ------------------------------------------------------------
 
   saveMargins: async (req, res) => {
     const itemean = cleanText(req.params.itemean);
-
     const fishTypeCode = cleanText(req.body?.fishTypeCode || "normal");
-
     const margins = Array.isArray(req.body?.margins) ? req.body.margins : [];
-
     const enteredByCode = getEnteredByCode(req);
 
     if (!/^\d{1,13}$/.test(itemean)) {
@@ -794,15 +959,13 @@ const fishProfitMarginsController = {
 
     try {
       const pool = await retailPoolPromise;
-      transaction = new sql.Transaction(pool);
 
+      transaction = new sql.Transaction(pool);
       await transaction.begin();
 
-      const typeResult = await new sql.Request(transaction).input(
-        "code",
-        sql.VarChar(50),
-        fishTypeCode,
-      ).query(`
+      const typeResult = await new sql.Request(transaction)
+        .input("code", sql.VarChar(50), fishTypeCode)
+        .query(`
           SELECT TOP (1) Id
           FROM dbo.FishTypes
           WHERE Code = @code;
@@ -814,11 +977,9 @@ const fishProfitMarginsController = {
         throw new Error(`نوع السمك ${fishTypeCode} غير موجود.`);
       }
 
-      const barcodeResult = await new sql.Request(transaction).input(
-        "itemean",
-        sql.VarChar(13),
-        itemean,
-      ).query(`
+      const barcodeResult = await new sql.Request(transaction)
+        .input("itemean", sql.VarChar(13), itemean)
+        .query(`
           SELECT DISTINCT
             LTRIM(RTRIM(iu.barcode)) AS Barcode
 
@@ -864,43 +1025,30 @@ const fishProfitMarginsController = {
             Number(row.additionalAmount ?? 0),
           )
           .input("roundingType", sql.VarChar(10), roundingType)
-          .input("enteredByCode", sql.NVarChar(50), enteredByCode).query(`
-            UPDATE dbo.FishProfitMargins
-            SET
-              FishTypeId = @fishTypeId,
-              MarginPercentage = @margin,
-              AdditionalAmount = @additional,
-              RoundingType = @roundingType,
-              EnteredByCode = @enteredByCode,
-              CreatedAt = SYSDATETIME()
-
-            WHERE Iteamean = @itemean
-              AND Barcode = @barcode
-              AND SellingCategory = @category;
-
-            IF @@ROWCOUNT = 0
-            BEGIN
-              INSERT INTO dbo.FishProfitMargins (
-                Iteamean,
-                Barcode,
-                FishTypeId,
-                SellingCategory,
-                MarginPercentage,
-                AdditionalAmount,
-                RoundingType,
-                EnteredByCode
-              )
-              VALUES (
-                @itemean,
-                @barcode,
-                @fishTypeId,
-                @category,
-                @margin,
-                @additional,
-                @roundingType,
-                @enteredByCode
-              );
-            END;
+          .input("enteredByCode", sql.NVarChar(50), enteredByCode)
+          .query(`
+            INSERT INTO dbo.FishProfitMargins (
+              Iteamean,
+              Barcode,
+              FishTypeId,
+              SellingCategory,
+              MarginPercentage,
+              AdditionalAmount,
+              RoundingType,
+              EnteredByCode,
+              CreatedAt
+            )
+            VALUES (
+              @itemean,
+              @barcode,
+              @fishTypeId,
+              @category,
+              @margin,
+              @additional,
+              @roundingType,
+              @enteredByCode,
+              SYSDATETIME()
+            );
           `);
       }
 
@@ -908,7 +1056,7 @@ const fishProfitMarginsController = {
 
       return res.json({
         success: true,
-        message: "تم حفظ هوامش الربح ونوع التقريب لكل باركود بنجاح.",
+        message: "تم تسجيل هوامش الربح الجديدة بنجاح مع الاحتفاظ بالسجلات السابقة.",
         savedCount: margins.length,
       });
     } catch (error) {
